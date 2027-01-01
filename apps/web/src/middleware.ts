@@ -10,7 +10,6 @@ const PUBLIC_PATHS = [
   '/login',
   '/favicon.ico',
   '/robots.txt',
-  '/api/health',
   '/api/health/live',
   '/api/whatsapp/cloud',
   '/api/clinic/leads/webhook',
