@@ -1,0 +1,9 @@
+NEXTJS_ENV=development
+ORG_ID=org_rasayani_hyd
+NEXT_PUBLIC_ORG_ID=org_rasayani_hyd
+# Copy to .dev.vars for local Cloudflare preview and fill real values (never commit .dev.vars)
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=
+DASHBOARD_ACCESS_PIN=
+DASHBOARD_SESSION_SECRET=
+INTEGRATION_VAULT_SECRET=

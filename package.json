@@ -1,0 +1,21 @@
+{
+  "name": "rasayani-desk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Rasayani Desk — Module 0 (Zero-AI Core Engine) WhatsApp-first clinic operations & ledger platform",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:gateway": "npm --workspace=@rasayani/gateway run dev",
+    "dev:web": "npm --workspace=@rasayani/web run dev",
+    "build": "npm --workspace=@rasayani/shared run build && npm --workspace=@rasayani/receptionist run build && npm --workspace=@rasayani/gateway run build && npm --workspace=@rasayani/web run build",
+    "typecheck": "npm --workspace=@rasayani/shared run typecheck && npm --workspace=@rasayani/receptionist run typecheck && npm --workspace=@rasayani/gateway run typecheck && npm --workspace=@rasayani/web run typecheck",
+    "test": "npm --workspace=@rasayani/shared run test && npm --workspace=@rasayani/receptionist run test && npm --workspace=@rasayani/gateway run test",
+    "preflight": "node scripts/prod-preflight.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

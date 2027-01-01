@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rasayani-desk",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "services": [
+    {
+      "binding": "WORKER_SELF_REFERENCE",
+      "service": "rasayani-desk"
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  // Non-secret runtime vars only. Set ALL secrets via `wrangler secret put <KEY>`:
+  //   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, INTEGRATION_VAULT_SECRET,
+  //   DASHBOARD_ACCESS_PIN, DASHBOARD_SESSION_SECRET, GEMINI_API_KEY,
+  //   META_WA_PHONE_NUMBER_ID, META_WA_ACCESS_TOKEN, META_WA_VERIFY_TOKEN,
+  //   META_APP_SECRET, CLINIC_WEBHOOK_SECRET
+  "vars": {
+    "NEXT_PUBLIC_ORG_ID": "org_rasayani_hyd",
+    "ORG_ID": "org_rasayani_hyd",
+    "TZ": "Asia/Kolkata"
+  }
+}

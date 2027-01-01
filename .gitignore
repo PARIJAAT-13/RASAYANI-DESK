@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+**/node_modules/
+.pnp/
+.pnp.js
+
+# Builds & caches
+.next/
+**/.next/
+.open-next/
+**/.open-next/
+.wrangler/
+**/.wrangler/
+dist/
+**/dist/
+out/
+coverage/
+*.tsbuildinfo
+
+# Secrets & local runtime state (NEVER commit; keep *.example templates tracked)
+.env
+.env.local
+.env.*.local
+apps/*/.env
+apps/*/.env.local
+apps/web/.dev.vars
+.dev.vars
+auth_state/
+**/auth_state/
+baileys_auth/
+**/baileys_auth/
+.baileys_auth/
+**/.baileys_auth/
+.wa_auth/
+**/.wa_auth/
+*.session
+!.env.example
+!.env.production.example
+!.dev.vars.example
+!apps/*/.env.example
+!apps/*/.dev.vars.example
+
+# Logs & OS files
+*.log
+logs/
+npm-debug.log*
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

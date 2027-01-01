@@ -1,0 +1,115 @@
+{
+  "name": "@rasayani/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./src/index.ts"
+    },
+    "./types": {
+      "types": "./dist/types.d.ts",
+      "import": "./dist/types.js",
+      "default": "./src/types.ts"
+    },
+    "./parser": {
+      "types": "./dist/parser.d.ts",
+      "import": "./dist/parser.js",
+      "default": "./src/parser.ts"
+    },
+    "./digests": {
+      "types": "./dist/digests.d.ts",
+      "import": "./dist/digests.js",
+      "default": "./src/digests.ts"
+    },
+    "./webhooks": {
+      "types": "./dist/webhooks.d.ts",
+      "import": "./dist/webhooks.js",
+      "default": "./src/webhooks.ts"
+    },
+    "./privacy": {
+      "types": "./dist/privacy.d.ts",
+      "import": "./dist/privacy.js",
+      "default": "./src/privacy.ts"
+    },
+    "./cryptoVault": {
+      "types": "./dist/cryptoVault.d.ts",
+      "import": "./dist/cryptoVault.js",
+      "default": "./src/cryptoVault.ts"
+    },
+    "./integrations": {
+      "types": "./dist/integrations.d.ts",
+      "import": "./dist/integrations.js",
+      "default": "./src/integrations.ts"
+    },
+    "./reminders": {
+      "types": "./dist/reminders.d.ts",
+      "import": "./dist/reminders.js",
+      "default": "./src/reminders.ts"
+    },
+    "./superAssistant": {
+      "types": "./dist/superAssistant.d.ts",
+      "import": "./dist/superAssistant.js",
+      "default": "./src/superAssistant.ts"
+    },
+    "./enterpriseSuite": {
+      "types": "./dist/enterpriseSuite.d.ts",
+      "import": "./dist/enterpriseSuite.js",
+      "default": "./src/enterpriseSuite.ts"
+    },
+    "./mcpServer": {
+      "types": "./dist/mcpServer.d.ts",
+      "import": "./dist/mcpServer.js",
+      "default": "./src/mcpServer.ts"
+    },
+    "./voiceReminder": {
+      "types": "./dist/voiceReminder.d.ts",
+      "import": "./dist/voiceReminder.js",
+      "default": "./src/voiceReminder.ts"
+    },
+    "./clinicSuite": {
+      "types": "./dist/clinicSuite.d.ts",
+      "import": "./dist/clinicSuite.js",
+      "default": "./src/clinicSuite.ts"
+    },
+    "./uxHelpers": {
+      "types": "./dist/uxHelpers.d.ts",
+      "import": "./dist/uxHelpers.js",
+      "default": "./src/uxHelpers.ts"
+    },
+    "./hashtagRouter": {
+      "types": "./dist/hashtagRouter.d.ts",
+      "import": "./dist/hashtagRouter.js",
+      "default": "./src/hashtagRouter.ts"
+    },
+    "./roughDrafts": {
+      "types": "./dist/roughDrafts.d.ts",
+      "import": "./dist/roughDrafts.js",
+      "default": "./src/roughDrafts.ts"
+    },
+    "./multimodalDesk": {
+      "types": "./dist/multimodalDesk.d.ts",
+      "import": "./dist/multimodalDesk.js",
+      "default": "./src/multimodalDesk.ts"
+    },
+    "./prodSecurity": {
+      "types": "./dist/prodSecurity.d.ts",
+      "import": "./dist/prodSecurity.js",
+      "default": "./src/prodSecurity.ts"
+    }
+  },
+  "dependencies": {
+    "zod": "^3.24.2"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}
