@@ -26,6 +26,10 @@ import {
   RoughDraftService,
   SupabaseRoughDraftStore,
 } from './logging/roughDraftService.js';
+import {
+  SupabaseTouchMenuStore,
+  TouchMenuService,
+} from './touch/touchMenuService.js';
 import { fetchMediaBuffer } from './ai/mediaHandler.js';
 import { BrainOrchestrator } from './ai/brainOrchestrator.js';
 import { InboxSync, SupabaseInboxSyncStore } from './inbox/inboxSync.js';
@@ -212,12 +216,22 @@ async function main(): Promise<void> {
     logger: logger.child({ module: 'deskLogDispatcher' }),
   });
 
+  let router: IngressRouter;
+  let heartbeatServiceRef: GatewayHeartbeatService | null = null;
+  let touchMenuServiceRef: TouchMenuService | null = null;
+
   const roughDraftService = new RoughDraftService({
     store: new SupabaseRoughDraftStore(repo.client),
     dispatcher: deskLogDispatcher,
     outboundQueue,
     botReplyPrefix: config.botReplyPrefix,
     logger: logger.child({ module: 'roughDraftService' }),
+    onDraftCaptured: async (chatJid, draftRef, rawText) => {
+      await touchMenuServiceRef?.sendHashtagPickerPoll(chatJid, draftRef, rawText).catch(() => undefined);
+    },
+    onDraftPromptSent: async (waMsgId, chatJid, draftRef) => {
+      await touchMenuServiceRef?.recordActionTarget(waMsgId, chatJid, 'rough_draft', draftRef);
+    },
   });
 
   const multimodalDesk = new MultimodalDeskPipeline({
@@ -369,9 +383,6 @@ async function main(): Promise<void> {
     logger: logger.child({ module: 'slaWatchdog' }),
   });
 
-  let router: IngressRouter;
-  let heartbeatServiceRef: GatewayHeartbeatService | null = null;
-
   waClient = new WhatsAppClient({
     config,
     repo,
@@ -379,6 +390,12 @@ async function main(): Promise<void> {
     logger: logger.child({ module: 'waClient' }),
     onMessage: async (msg) => {
       await router.handleBaileysMessage(msg);
+    },
+    onPollVote: async (vote) => {
+      await touchMenuServiceRef?.handlePollVote(vote);
+    },
+    onReaction: async (reaction) => {
+      await touchMenuServiceRef?.handleEmojiActionReaction(reaction);
     },
     getAdminAlertJid: async () => {
       const latestOrg = await repo.getOrganization(config.orgId);
@@ -388,6 +405,143 @@ async function main(): Promise<void> {
       void heartbeatServiceRef?.pushHeartbeat();
     },
   });
+
+  const touchMenuService = new TouchMenuService({
+    orgId: config.orgId,
+    store: new SupabaseTouchMenuStore(repo.client),
+    outboundQueue,
+    botReplyPrefix: config.botReplyPrefix,
+    logger: logger.child({ module: 'touchMenuService' }),
+    sendPollFn: (chatJid, name, values, selectableCount) =>
+      waClient.sendPoll(chatJid, name, values, selectableCount),
+    getBotJid: () => waClient.getBotJid(),
+    onInstantCommand: async ({ chatJid, senderJid, senderPhone, actionKey }) => {
+      const mappedText =
+        actionKey === 'cmd:/next'
+          ? '/next'
+          : actionKey === 'cmd:/tag_list'
+            ? '/tag list'
+            : actionKey === 'cmd:/summary'
+              ? '/today'
+              : actionKey.startsWith('cmd:')
+                ? actionKey.slice(4)
+                : actionKey;
+      const syntheticId = `touch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      await router.routeExtractedEvent({
+        waMessageId: syntheticId,
+        chatJid,
+        senderJid,
+        senderPhone,
+        isGroup: chatJid.endsWith('@g.us'),
+        fromMe: false,
+        messageType: 'text',
+        bodyText: mappedText,
+        quotedWaMessageId: null,
+        quotedText: null,
+        reactionEmoji: null,
+        targetWaMessageId: null,
+        rawPayload: { source: 'touch_menu_poll', actionKey },
+      });
+    },
+    onHashtagPicked: async ({ chatJid, senderJid, senderPhone, draftRef, hashtag, dismiss }) => {
+      const latestOrg = await repo.getOrganization(config.orgId);
+      const staff = await repo.getStaffMember(latestOrg.id, senderPhone, senderJid);
+      await roughDraftService.fileOrDismissDraftByRef({
+        org: latestOrg,
+        staff,
+        chatJid,
+        draftRef,
+        hashtag,
+        dismiss,
+      });
+    },
+    onEmojiAction: async ({ chatJid, senderJid, senderPhone, entityType, entityId, action }) => {
+      const latestOrg = await repo.getOrganization(config.orgId);
+      const staff = await repo.getStaffMember(latestOrg.id, senderPhone, senderJid);
+      if (!staff) return false;
+
+      if (entityType === 'rough_draft') {
+        return roughDraftService.fileOrDismissDraftByRef({
+          org: latestOrg,
+          staff,
+          chatJid,
+          draftRef: entityId,
+          hashtag: null,
+          dismiss: action === 'dismiss_rough_draft',
+        });
+      }
+      if (entityType === 'token') {
+        const nextStatus =
+          action === 'call_in_token'
+            ? 'with_doctor'
+            : action === 'complete_token'
+              ? 'done'
+              : 'skipped';
+        await repo.client
+          .from('clinic_queue_tokens')
+          .update({ status: nextStatus, updated_at: new Date().toISOString() })
+          .eq('org_id', latestOrg.id)
+          .eq('id', entityId);
+        outboundQueue.enqueue({
+          orgId: latestOrg.id,
+          chatJid,
+          text: `${config.botReplyPrefix} Token updated → *${nextStatus.replace('_', ' ')}*.`,
+        });
+        return true;
+      }
+      if (entityType === 'reminder') {
+        const actor = staff.display_name || senderPhone || senderJid;
+        if (action === 'complete_reminder') {
+          await reminderRepo.markDone(latestOrg.id, entityId, actor);
+          outboundQueue.enqueue({
+            orgId: latestOrg.id,
+            chatJid,
+            text: `${config.botReplyPrefix} ✅ Reminder marked done.`,
+          });
+          return true;
+        }
+        if (action === 'snooze_reminder_15m') {
+          await reminderRepo.snoozeReminder(
+            latestOrg.id,
+            entityId,
+            new Date(Date.now() + 15 * 60_000).toISOString(),
+            actor
+          );
+          outboundQueue.enqueue({
+            orgId: latestOrg.id,
+            chatJid,
+            text: `${config.botReplyPrefix} ⏰ Reminder snoozed for 15 minutes.`,
+          });
+          return true;
+        }
+        if (action === 'cancel_reminder') {
+          await reminderRepo.cancelReminder(latestOrg.id, entityId, actor);
+          outboundQueue.enqueue({
+            orgId: latestOrg.id,
+            chatJid,
+            text: `${config.botReplyPrefix} ❌ Reminder cancelled.`,
+          });
+          return true;
+        }
+      }
+      if (entityType === 'expense_draft') {
+        const nextStatus = action === 'approve_expense_draft' ? 'paid' : 'void';
+        await repo.client
+          .from('ledger_records')
+          .update({ status: nextStatus, updated_at: new Date().toISOString() })
+          .eq('org_id', latestOrg.id)
+          .eq('id', entityId);
+        outboundQueue.enqueue({
+          orgId: latestOrg.id,
+          chatJid,
+          text: `${config.botReplyPrefix} ${nextStatus === 'paid' ? '✅ Draft approved.' : '❌ Draft voided.'}`,
+        });
+        return true;
+      }
+      return false;
+    },
+  });
+  touchMenuServiceRef = touchMenuService;
 
   router = new IngressRouter({
     config,
@@ -401,6 +555,7 @@ async function main(): Promise<void> {
     deskLogDispatcher,
     roughDraftService,
     multimodalDesk,
+    touchMenuService,
     inboxSync,
     eventBus,
     lidResolver: waClient,
@@ -486,7 +641,23 @@ function isTransientBaileysError(err: unknown): boolean {
       'outboundApiPoller',
     ],
     getWaState: () => waClient.getConnectionState(),
-    onControlCommand: (cmd) => waClient.executeControlCommand(cmd),
+    onControlCommand: async (cmd, payload) => {
+      if (cmd === 'send_touch_menu') {
+        const latestOrg = await repo.getOrganization(config.orgId);
+        const targetJid =
+          (typeof payload?.chat_jid === 'string' && payload.chat_jid.trim()) ||
+          latestOrg.ops_group_jids[0] ||
+          latestOrg.owner_group_jid ||
+          latestOrg.admin_alert_jid;
+        if (!targetJid) {
+          logger.warn('send_touch_menu requested but no target WhatsApp group JID configured');
+          return;
+        }
+        await touchMenuService.sendMainTouchMenu(targetJid);
+        return;
+      }
+      await waClient.executeControlCommand(cmd);
+    },
   });
   heartbeatServiceRef = heartbeatService;
 

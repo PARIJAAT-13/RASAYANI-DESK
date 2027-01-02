@@ -22,20 +22,20 @@ function walkFiles(dir, ignoreDirs = new Set(['node_modules', '.next', '.open-ne
   return results;
 }
 
-// 1. SQL migrations 001..020 in sequence
+// 1. SQL migrations 001..021 in sequence
 const migDir = path.join(ROOT, 'supabase', 'migrations');
 const migFiles = fs.existsSync(migDir)
   ? fs.readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort()
   : [];
 const missingSeq = [];
-for (let i = 1; i <= 20; i += 1) {
+for (let i = 1; i <= 21; i += 1) {
   const prefix = String(i).padStart(3, '0') + '_';
   if (!migFiles.some((f) => f.startsWith(prefix))) {
     missingSeq.push(prefix);
   }
 }
 addCheck(
-  'SQL migrations 001–020',
+  'SQL migrations 001–021',
   missingSeq.length === 0,
   missingSeq.length === 0 ? `${migFiles.length} SQL files verified` : `Missing: ${missingSeq.join(', ')}`
 );

@@ -11,7 +11,11 @@ export type GatewayConnectionState =
   | 'connected'
   | 'logged_out';
 
-export type GatewayControlCommand = 'reconnect' | 'reset_session' | 'logout';
+export type GatewayControlCommand =
+  | 'reconnect'
+  | 'reset_session'
+  | 'logout'
+  | 'send_touch_menu';
 
 export const QR_EXPIRY_TTL_MS = 55_000;
 export const GATEWAY_ALIVE_TTL_MS = 90_000;
@@ -56,6 +60,7 @@ const VALID_COMMANDS = new Set<GatewayControlCommand>([
   'reconnect',
   'reset_session',
   'logout',
+  'send_touch_menu',
 ]);
 
 export function evaluateGatewayQrStatus(

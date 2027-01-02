@@ -16,3 +16,5 @@ export * from './hashtagRouter.js';
 export * from './roughDrafts.js';
 export * from './multimodalDesk.js';
 export * from './prodSecurity.js';
+export * from './liveSync.js';
+export * from './touchMenu.js';

@@ -19,6 +19,7 @@ import {
 import type { GatewayConfig } from '../config.js';
 import type { SupabaseRepo } from '../db/supabase.js';
 import type { WaGatewayLiveState } from '../health/heartbeat.js';
+import type { PollVotePayload, SentPollResult } from '../touch/touchMenuService.js';
 import { extractPhoneFromJid, type LidResolver } from './extractor.js';
 import type { OutboundQueue } from './outboundQueue.js';
 
@@ -28,6 +29,14 @@ export interface WhatsAppClientDeps {
   outboundQueue: OutboundQueue;
   logger: Logger;
   onMessage: (msg: WAMessage) => Promise<void>;
+  onPollVote?: (vote: PollVotePayload) => Promise<void>;
+  onReaction?: (reaction: {
+    chatJid: string;
+    targetWaMessageId: string;
+    reactionEmoji: string | null;
+    senderJid: string;
+    senderPhone: string | null;
+  }) => Promise<void>;
   getAdminAlertJid: () => Promise<string | null>;
   onStateChange?: (state: WaGatewayLiveState) => void;
 }
@@ -201,6 +210,41 @@ export class WhatsAppClient implements LidResolver {
     await this.deps.repo.upsertLidMapping(lid, phoneJid, phoneE164);
   }
 
+  getBotJid(): string | null {
+    return this.socket?.user?.id ?? null;
+  }
+
+  async sendPoll(
+    chatJid: string,
+    name: string,
+    values: string[],
+    selectableCount = 1
+  ): Promise<SentPollResult | null> {
+    if (!this.socket) {
+      throw new Error('WhatsApp socket is not connected');
+    }
+    const res = await this.socket.sendMessage(chatJid, {
+      poll: {
+        name,
+        values,
+        selectableCount,
+      },
+    });
+    const messageId = res?.key?.id;
+    const secret = res?.message?.messageContextInfo?.messageSecret;
+    if (!messageId || !secret) {
+      this.deps.logger.warn(
+        { chatJid, hasId: Boolean(messageId), hasSecret: Boolean(secret) },
+        'Sent poll missing id or messageSecret'
+      );
+      return null;
+    }
+    return {
+      messageId,
+      messageSecretB64: Buffer.from(secret).toString('base64'),
+    };
+  }
+
   async sendText(
     chatJid: string,
     text: string,
@@ -323,11 +367,96 @@ export class WhatsAppClient implements LidResolver {
     sock.ev.on('messages.upsert', (upsert) => {
       if (upsert.type !== 'notify' && upsert.type !== 'append') return;
       for (const msg of upsert.messages) {
+        // Also intercept pollUpdateMessage inside messages.upsert (some WA versions emit here)
+        const pollUpdate = msg.message?.pollUpdateMessage;
+        if (pollUpdate?.pollCreationMessageKey?.id && pollUpdate.vote?.encPayload && pollUpdate.vote.encIv && this.deps.onPollVote) {
+          const chatJid = msg.key?.remoteJid ?? pollUpdate.pollCreationMessageKey.remoteJid ?? '';
+          const voterJid =
+            (chatJid.endsWith('@g.us') ? msg.key?.participant : chatJid) ||
+            msg.key?.participant ||
+            chatJid;
+          const creatorJid =
+            pollUpdate.pollCreationMessageKey.participant ||
+            this.socket?.user?.id ||
+            '';
+          void this.deps.onPollVote({
+            pollMsgId: pollUpdate.pollCreationMessageKey.id,
+            chatJid,
+            pollCreatorJid: creatorJid,
+            voterJid,
+            voterPhone: extractPhoneFromJid(voterJid),
+            voteTimestampMs: pollUpdate.senderTimestampMs ? Number(pollUpdate.senderTimestampMs) : undefined,
+            encPayload: pollUpdate.vote.encPayload,
+            encIv: pollUpdate.vote.encIv,
+          }).catch((err) => {
+            logger.warn({ err }, 'Error handling pollUpdateMessage in upsert');
+          });
+          continue;
+        }
+
         void this.deps.onMessage(msg).catch((err) => {
           logger.error(
             { err, waMessageId: msg.key?.id },
             'Unhandled error in messages.upsert listener'
           );
+        });
+      }
+    });
+
+    sock.ev.on('messages.update', (updates) => {
+      if (!this.deps.onPollVote) return;
+      for (const upd of updates) {
+        const pollUpdates = upd.update?.pollUpdates;
+        if (!pollUpdates || pollUpdates.length === 0) continue;
+        const chatJid = upd.key?.remoteJid ?? '';
+        for (const pu of pollUpdates) {
+          const pollMsgId =
+            pu.pollUpdateMessageKey?.id ?? upd.key?.id ?? '';
+          const rawVote = pu.vote as
+            | { encPayload?: Uint8Array | null; encIv?: Uint8Array | null }
+            | null
+            | undefined;
+          if (!pollMsgId || !rawVote?.encPayload || !rawVote.encIv) continue;
+          const voterJid =
+            pu.pollUpdateMessageKey?.participant ||
+            upd.key?.participant ||
+            chatJid;
+          const creatorJid = this.socket?.user?.id ?? '';
+          void this.deps.onPollVote({
+            pollMsgId,
+            chatJid,
+            pollCreatorJid: creatorJid,
+            voterJid,
+            voterPhone: extractPhoneFromJid(voterJid),
+            voteTimestampMs: pu.senderTimestampMs ? Number(pu.senderTimestampMs) : undefined,
+            encPayload: rawVote.encPayload,
+            encIv: rawVote.encIv,
+          }).catch((err) => {
+            logger.warn({ err }, 'Error handling pollUpdates in messages.update');
+          });
+        }
+      }
+    });
+
+    sock.ev.on('messages.reaction', (reactions) => {
+      if (!this.deps.onReaction) return;
+      for (const item of reactions) {
+        const chatJid = item.key?.remoteJid ?? '';
+        const targetWaMessageId = item.key?.id ?? '';
+        if (!chatJid || !targetWaMessageId) continue;
+        const senderJid =
+          item.reaction?.key?.participant ||
+          item.reaction?.key?.remoteJid ||
+          item.key?.participant ||
+          chatJid;
+        void this.deps.onReaction({
+          chatJid,
+          targetWaMessageId,
+          reactionEmoji: item.reaction?.text ?? null,
+          senderJid,
+          senderPhone: extractPhoneFromJid(senderJid),
+        }).catch((err) => {
+          logger.warn({ err }, 'Error handling messages.reaction event');
         });
       }
     });

@@ -2,6 +2,10 @@ import type { WAMessage } from '@whiskeysockets/baileys';
 import type { Logger } from 'pino';
 import { parseDeterministicMessage } from '@rasayani/shared/parser';
 import { classifyLogCompleteness } from '@rasayani/shared/roughDrafts';
+import {
+  applyTapSessionToInput,
+  isTouchMenuTrigger,
+} from '@rasayani/shared/touchMenu';
 import type { GatewayConfig } from '../config.js';
 import type { SupabaseRepo } from '../db/supabase.js';
 import type { SuperAssistantEngine } from '../assistant/superAssistantEngine.js';
@@ -11,6 +15,7 @@ import type { InboxSync } from '../inbox/inboxSync.js';
 import type { DeskLogDispatcher } from '../logging/deskLogDispatcher.js';
 import type { MultimodalDeskPipeline } from '../logging/multimodalDeskPipeline.js';
 import type { RoughDraftService } from '../logging/roughDraftService.js';
+import type { TouchMenuService } from '../touch/touchMenuService.js';
 import { onUnmatchedMessage } from '../hooks/onUnmatchedMessage.js';
 import type { DlqWorker } from '../reliability/dlqWorker.js';
 import type { ReminderEngine } from '../reminders/reminderEngine.js';
@@ -38,6 +43,7 @@ export interface IngressRouterDeps {
   deskLogDispatcher?: DeskLogDispatcher;
   roughDraftService?: RoughDraftService;
   multimodalDesk?: MultimodalDeskPipeline;
+  touchMenuService?: TouchMenuService;
   inboxSync?: InboxSync;
   eventBus?: DomainEventBus;
   lidResolver?: LidResolver;
@@ -127,6 +133,80 @@ export class IngressRouter {
         await this.deps.inboxSync
           .syncInboundMessage(org.id, event)
           .catch(() => undefined);
+      }
+
+      // Update 16: Zero-Typing Tap Menu trigger, Emoji Quick-Actions & 5-Min Stateful Tap Sessions
+      if (this.deps.touchMenuService) {
+        if (
+          event.messageType === 'reaction' &&
+          event.targetWaMessageId &&
+          (await this.deps.touchMenuService.handleEmojiActionReaction({
+            chatJid: event.chatJid,
+            targetWaMessageId: event.targetWaMessageId,
+            reactionEmoji: event.reactionEmoji,
+            senderJid: event.senderJid,
+            senderPhone: event.senderPhone,
+          }))
+        ) {
+          await repo.updateRawMessageStatus(rawMessage.id, 'matched_core');
+          return;
+        }
+
+        if (
+          event.messageType === 'text' &&
+          staff &&
+          isTouchMenuTrigger(event.bodyText)
+        ) {
+          await this.deps.touchMenuService.sendMainTouchMenu(event.chatJid);
+          await repo.updateRawMessageStatus(rawMessage.id, 'matched_core');
+          return;
+        }
+
+        if (
+          staff &&
+          (event.messageType === 'text' ||
+            event.messageType === 'image' ||
+            event.messageType === 'document' ||
+            event.messageType === 'audio')
+        ) {
+          const activeSession = await this.deps.touchMenuService.getActiveTapSession(
+            event.chatJid,
+            event.senderJid
+          );
+          if (activeSession) {
+            const hasMedia = event.messageType !== 'text';
+            const applied = applyTapSessionToInput(
+              activeSession,
+              event.bodyText,
+              hasMedia
+            );
+            if (applied.clearSession) {
+              await this.deps.touchMenuService.consumeTapSession(
+                event.chatJid,
+                event.senderJid
+              );
+            }
+            if (applied.cancelled) {
+              outboundQueue.enqueue({
+                orgId: org.id,
+                chatJid: event.chatJid,
+                text: `${config.botReplyPrefix} Cancelled. Send *menu* anytime.`,
+                quotedWaMessageId: event.waMessageId,
+              });
+              await repo.updateRawMessageStatus(rawMessage.id, 'matched_core');
+              return;
+            }
+            event.bodyText = applied.rewrittenText;
+            logger.info(
+              {
+                chatJid: event.chatJid,
+                actionKey: activeSession.action_key,
+                hasMedia,
+              },
+              'Applied active WhatsApp tap session prefix'
+            );
+          }
+        }
       }
 
       // Update 10: Auto-stop active lead drips on inbound reply + 1/2 appt confirmation + /token /next /lead /missed

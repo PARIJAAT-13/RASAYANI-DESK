@@ -38,6 +38,7 @@ import { useToast } from '../ui/ToastProvider';
 import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useUiMode } from '../ui/UiModeProvider';
 import { SkeletonRows, StatusBadge } from '../ui/Primitives';
+import WhatsAppTouchRemote from '../hubs/WhatsAppTouchRemote';
 import { logAndFormatError } from '@/lib/friendlyError';
 
 interface EnrichedThread extends InboxThread {
@@ -770,6 +771,9 @@ export default function WhatsAppSplitWorkspace({
               Select a patient chat or staff group from the left to reply on WhatsApp,
               drop a butter-yellow Private Internal Note, or trigger bookings &amp; reminders.
             </p>
+            <div className="mt-4 w-full max-w-sm">
+              <WhatsAppTouchRemote compact />
+            </div>
             <div className="mt-5 flex flex-wrap justify-center gap-2">
               <button
                 type="button"

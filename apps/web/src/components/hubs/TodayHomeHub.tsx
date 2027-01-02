@@ -24,6 +24,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { DrawerModal, StatCard } from '../ui/Primitives';
+import WhatsAppTouchRemote from './WhatsAppTouchRemote';
 import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useToast } from '../ui/ToastProvider';
 import { logAndFormatError } from '@/lib/friendlyError';
@@ -448,6 +449,8 @@ export default function TodayHomeHub({
         </div>
 
         {/* 4 Simple Today Numbers */}
+        <WhatsAppTouchRemote />
+
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <StatCard
             label="Unread Messages"

@@ -51,6 +51,8 @@ export interface RoughDraftStore {
     missingFields: string[]
   ): Promise<void>;
   listOpenDrafts(orgId: string, limit: number): Promise<DeskRoughDraft[]>;
+  findDraftByRef?(orgId: string, draftRef: string): Promise<DeskRoughDraft | null>;
+  markDismissed?(draftId: string): Promise<void>;
 }
 
 export class SupabaseRoughDraftStore implements RoughDraftStore {
@@ -178,6 +180,26 @@ export class SupabaseRoughDraftStore implements RoughDraftStore {
       .limit(limit);
     return (data ?? []) as DeskRoughDraft[];
   }
+
+  async findDraftByRef(orgId: string, draftRef: string): Promise<DeskRoughDraft | null> {
+    const { data } = await this.client
+      .from('desk_rough_drafts')
+      .select('*')
+      .eq('org_id', orgId)
+      .eq('draft_ref', draftRef)
+      .maybeSingle();
+    return (data as DeskRoughDraft) ?? null;
+  }
+
+  async markDismissed(draftId: string): Promise<void> {
+    await this.client
+      .from('desk_rough_drafts')
+      .update({
+        status: 'dismissed',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', draftId);
+  }
 }
 
 export class RoughDraftService {
@@ -189,6 +211,8 @@ export class RoughDraftService {
       botReplyPrefix: string;
       logger: Logger;
       nowFn?: () => Date;
+      onDraftCaptured?: (chatJid: string, draftRef: string, rawText: string) => Promise<void>;
+      onDraftPromptSent?: (waMessageId: string, chatJid: string, draftRef: string) => Promise<void>;
     }
   ) {}
 
@@ -243,11 +267,78 @@ export class RoughDraftService {
       onSent: async (sentId) => {
         if (sentId) {
           await this.deps.store.attachFollowupMessageId(draft.id, sentId);
+          await this.deps.onDraftPromptSent?.(sentId, event.chatJid, draft.draft_ref);
         }
       },
     });
 
+    await this.deps.onDraftCaptured?.(event.chatJid, draft.draft_ref, rawText);
+
     return draft;
+  }
+
+  async fileOrDismissDraftByRef(input: {
+    org: Organization;
+    staff: StaffMember | null;
+    chatJid: string;
+    draftRef: string;
+    hashtag: string | null;
+    dismiss: boolean;
+  }): Promise<boolean> {
+    if (!this.deps.store.findDraftByRef) return false;
+    const draft = await this.deps.store.findDraftByRef(input.org.id, input.draftRef);
+    if (!draft) return false;
+
+    if (input.dismiss) {
+      await this.deps.store.markDismissed?.(draft.id);
+      this.deps.outboundQueue.enqueue({
+        orgId: input.org.id,
+        chatJid: input.chatJid,
+        text: `${this.deps.botReplyPrefix} 🗑️ Dismissed draft *${draft.draft_ref}*.`,
+      });
+      return true;
+    }
+
+    const routes = await this.deps.dispatcher.getActiveRoutes(input.org.id);
+    const desired = (input.hashtag ?? draft.suggested_hashtag ?? '#notes').toLowerCase();
+    const matchedRoute = routes.find((r) => r.hashtag.toLowerCase() === desired);
+    if (!matchedRoute) return false;
+
+    const amt =
+      typeof draft.extracted_json?.amount_inr === 'number'
+        ? draft.extracted_json.amount_inr
+        : null;
+    const party =
+      typeof draft.extracted_json?.party_name === 'string'
+        ? draft.extracted_json.party_name
+        : null;
+
+    const filed = await this.deps.dispatcher.dispatchEntry({
+      org: input.org,
+      staff: input.staff,
+      route: matchedRoute,
+      rawMessage: draft.raw_text,
+      title: draft.raw_text.slice(0, 120),
+      partyName: party,
+      amountInr: amt,
+      chatJid: input.chatJid,
+      waMessageId: draft.source_wa_msg_id ?? draft.draft_ref,
+      metadata: { from_draft_ref: draft.draft_ref, via: 'touch_menu_poll' },
+      silent: true,
+    });
+
+    await this.deps.store.markFiled(draft.id, filed.targetBucket, filed.refCode, {
+      ...draft.extracted_json,
+    });
+
+    const amtPart = amt ? ` · ${formatINR(amt)}` : '';
+    const partyPart = party ? ` · ${party}` : '';
+    this.deps.outboundQueue.enqueue({
+      orgId: input.org.id,
+      chatJid: input.chatJid,
+      text: `${this.deps.botReplyPrefix} ✅ Filed *${draft.draft_ref}* under *${matchedRoute.hashtag}* → ${matchedRoute.display_label} (${filed.refCode}${amtPart}${partyPart}).`,
+    });
+    return true;
   }
 
   async tryResolvePendingFollowup(ctx: {

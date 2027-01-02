@@ -103,6 +103,11 @@
       "types": "./dist/liveSync.d.ts",
       "import": "./dist/liveSync.js",
       "default": "./src/liveSync.ts"
+    },
+    "./touchMenu": {
+      "types": "./dist/touchMenu.d.ts",
+      "import": "./dist/touchMenu.js",
+      "default": "./src/touchMenu.ts"
     }
   },
   "dependencies": {

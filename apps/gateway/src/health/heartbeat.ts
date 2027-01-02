@@ -30,13 +30,17 @@ export interface GatewayHeartbeatOptions {
   controlPollIntervalMs?: number;
   activeWorkers: string[];
   getWaState: () => WaGatewayLiveState;
-  onControlCommand?: (command: GatewayControlCommand) => Promise<void>;
+  onControlCommand?: (
+    command: GatewayControlCommand,
+    payload?: Record<string, unknown> | null
+  ) => Promise<void>;
 }
 
 const VALID_CONTROL_COMMANDS = new Set<GatewayControlCommand>([
   'reconnect',
   'reset_session',
   'logout',
+  'send_touch_menu',
 ]);
 
 export class GatewayHeartbeatService {
@@ -125,23 +129,48 @@ export class GatewayHeartbeatService {
     try {
       const { data, error } = await this.opts.supabase
         .from('gateway_heartbeats')
-        .select('control_command')
+        .select('control_command, control_command_payload')
         .eq('org_id', this.opts.orgId)
         .maybeSingle();
 
       if (error) {
-        if (error.code !== '42P01' && error.code !== '42703' && error.code !== 'PGRST204') {
+        if (error.code === '42703' || error.code === 'PGRST204') {
+          const basic = await this.opts.supabase
+            .from('gateway_heartbeats')
+            .select('control_command')
+            .eq('org_id', this.opts.orgId)
+            .maybeSingle();
+          const basicCmd = (basic.data as { control_command?: string | null } | null)?.control_command;
+          if (!basicCmd || !VALID_CONTROL_COMMANDS.has(basicCmd as GatewayControlCommand)) {
+            return null;
+          }
+          const ackAt = new Date().toISOString();
+          await this.opts.supabase
+            .from('gateway_heartbeats')
+            .update({ control_command: null, control_command_ack_at: ackAt, updated_at: ackAt })
+            .eq('org_id', this.opts.orgId)
+            .eq('control_command', basicCmd);
+          await this.opts.onControlCommand(basicCmd as GatewayControlCommand, null);
+          await this.pushHeartbeat();
+          return basicCmd as GatewayControlCommand;
+        }
+        if (error.code !== '42P01') {
           this.opts.logger.warn({ err: error.message }, 'Control command poll failed');
         }
         return null;
       }
 
-      const rawCmd = (data as { control_command?: string | null } | null)?.control_command;
+      const row = data as {
+        control_command?: string | null;
+        control_command_payload?: Record<string, unknown> | null;
+      } | null;
+      const rawCmd = row?.control_command;
       if (!rawCmd || !VALID_CONTROL_COMMANDS.has(rawCmd as GatewayControlCommand)) {
         return null;
       }
 
       const command = rawCmd as GatewayControlCommand;
+      const payload = row?.control_command_payload ?? null;
       const ackAt = new Date().toISOString();
 
       // Atomically acknowledge before executing so duplicate polls never re-fire
@@ -149,6 +178,7 @@ export class GatewayHeartbeatService {
         .from('gateway_heartbeats')
         .update({
           control_command: null,
+          control_command_payload: null,
           control_command_ack_at: ackAt,
           updated_at: ackAt,
         })
@@ -161,7 +191,7 @@ export class GatewayHeartbeatService {
       }
 
       this.opts.logger.info({ command }, 'Executing remote gateway control command');
-      await this.opts.onControlCommand(command);
+      await this.opts.onControlCommand(command, payload);
       await this.pushHeartbeat();
       return command;
     } catch (err) {
