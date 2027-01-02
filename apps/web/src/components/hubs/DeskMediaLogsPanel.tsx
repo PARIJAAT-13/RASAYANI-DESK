@@ -5,11 +5,13 @@ import { formatINR, formatIST } from '@rasayani/shared/parser';
 import type { DeskMediaLog, DeskMediaModality } from '@rasayani/shared/types';
 import { Camera, FileText, Mic, RefreshCw } from 'lucide-react';
 import { DrawerModal, EmptyState, StatusBadge } from '../ui/Primitives';
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useToast } from '../ui/ToastProvider';
 import { logAndFormatError } from '@/lib/friendlyError';
 
 export default function DeskMediaLogsPanel() {
   const { pushToast } = useToast();
+  const { subscribe } = useLiveSync();
   const [logs, setLogs] = useState<DeskMediaLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [migrationPending, setMigrationPending] = useState(false);
@@ -17,8 +19,8 @@ export default function DeskMediaLogsPanel() {
   const [selected, setSelected] = useState<DeskMediaLog | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
-  const loadMedia = useCallback(async () => {
-    setLoading(true);
+  const loadMedia = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch(
         `/api/desk-media?modality=${encodeURIComponent(filter)}`,
@@ -33,15 +35,21 @@ export default function DeskMediaLogsPanel() {
         setMigrationPending(Boolean(json.migrationPending));
       }
     } catch (err) {
-      pushToast(logAndFormatError('desk-media', err), 'error');
+      if (!silent) pushToast(logAndFormatError('desk-media', err), 'error');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [filter, pushToast]);
 
   useEffect(() => {
-    void loadMedia();
+    void loadMedia(false);
   }, [loadMedia]);
+
+  useEffect(() => {
+    return subscribe(['media'], () => {
+      void loadMedia(true);
+    });
+  }, [subscribe, loadMedia]);
 
   const openDetail = async (item: DeskMediaLog) => {
     setSelected(item);

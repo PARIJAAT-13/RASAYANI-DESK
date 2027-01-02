@@ -38,6 +38,7 @@ import {
   StatusBadge,
   SubTabBar,
 } from '../ui/Primitives';
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useToast } from '../ui/ToastProvider';
 
 export type AssistantSubTab =
@@ -98,6 +99,7 @@ export default function AssistantHub({
   initialSubTab?: AssistantSubTab;
 }) {
   const { pushToast } = useToast();
+  const { subscribe } = useLiveSync();
   const [subTab, setSubTab] = useState<AssistantSubTab>(initialSubTab);
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -108,21 +110,27 @@ export default function AssistantHub({
     setSubTab(initialSubTab);
   }, [initialSubTab]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch('/api/assistant/overview', { cache: 'no-store' });
       if (res.ok) {
         setData((await res.json()) as OverviewResponse);
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load]);
+
+  useEffect(() => {
+    return subscribe(['assistant', 'drafts'], () => {
+      void load(true);
+    });
+  }, [subscribe, load]);
 
   const act = async (payload: Record<string, unknown>, label: string) => {
     const res = await fetch('/api/assistant/action', {

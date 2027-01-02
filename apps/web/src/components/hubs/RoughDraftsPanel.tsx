@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { EmptyState, StatusBadge } from '../ui/Primitives';
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useToast } from '../ui/ToastProvider';
 import { logAndFormatError } from '@/lib/friendlyError';
 
@@ -32,6 +33,7 @@ export default function RoughDraftsPanel({
   onCountChange?: (count: number) => void;
 }) {
   const { pushToast } = useToast();
+  const { subscribe, triggerImmediatePulse } = useLiveSync();
   const [drafts, setDrafts] = useState<DeskRoughDraft[]>([]);
   const [loading, setLoading] = useState(true);
   const [migrationPending, setMigrationPending] = useState(false);
@@ -40,8 +42,8 @@ export default function RoughDraftsPanel({
     Record<string, { choice: string; party: string; amount: string }>
   >({});
 
-  const loadDrafts = useCallback(async () => {
-    setLoading(true);
+  const loadDrafts = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch('/api/rough-drafts', { cache: 'no-store' });
       const json = (await res.json()) as {
@@ -55,15 +57,21 @@ export default function RoughDraftsPanel({
         onCountChange?.(list.length);
       }
     } catch (err) {
-      pushToast(logAndFormatError('rough-drafts', err), 'error');
+      if (!silent) pushToast(logAndFormatError('rough-drafts', err), 'error');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [onCountChange, pushToast]);
 
   useEffect(() => {
-    void loadDrafts();
+    void loadDrafts(false);
   }, [loadDrafts]);
+
+  useEffect(() => {
+    return subscribe(['drafts'], () => {
+      void loadDrafts(true);
+    });
+  }, [subscribe, loadDrafts]);
 
   const getEdit = (d: DeskRoughDraft) => {
     if (edits[d.id]) return edits[d.id];
@@ -109,8 +117,10 @@ export default function RoughDraftsPanel({
         pushToast(logAndFormatError('file-draft', json.error), 'error');
         return;
       }
+      setDrafts((prev) => prev.filter((item) => item.id !== d.id));
       pushToast(`Filed ${d.draft_ref} → ${opt.hashtag}${json.filedRef ? ` (${json.filedRef})` : ''}.`, 'success');
-      await loadDrafts();
+      triggerImmediatePulse();
+      await loadDrafts(true);
     } finally {
       setActingId(null);
     }
@@ -121,8 +131,10 @@ export default function RoughDraftsPanel({
     try {
       const res = await fetch(`/api/rough-drafts/${d.id}/discard`, { method: 'POST' });
       if (res.ok) {
+        setDrafts((prev) => prev.filter((item) => item.id !== d.id));
         pushToast(`Discarded ${d.draft_ref}.`, 'info');
-        await loadDrafts();
+        triggerImmediatePulse();
+        await loadDrafts(true);
       }
     } finally {
       setActingId(null);

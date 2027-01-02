@@ -370,6 +370,7 @@ async function main(): Promise<void> {
   });
 
   let router: IngressRouter;
+  let heartbeatServiceRef: GatewayHeartbeatService | null = null;
 
   waClient = new WhatsAppClient({
     config,
@@ -382,6 +383,9 @@ async function main(): Promise<void> {
     getAdminAlertJid: async () => {
       const latestOrg = await repo.getOrganization(config.orgId);
       return latestOrg.admin_alert_jid;
+    },
+    onStateChange: () => {
+      void heartbeatServiceRef?.pushHeartbeat();
     },
   });
 
@@ -482,7 +486,9 @@ function isTransientBaileysError(err: unknown): boolean {
       'outboundApiPoller',
     ],
     getWaState: () => waClient.getConnectionState(),
+    onControlCommand: (cmd) => waClient.executeControlCommand(cmd),
   });
+  heartbeatServiceRef = heartbeatService;
 
   dlqWorker.start();
   digestScheduler.start();

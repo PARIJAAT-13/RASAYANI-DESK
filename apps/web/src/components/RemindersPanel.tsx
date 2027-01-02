@@ -37,6 +37,7 @@ import {
   Volume2,
   XCircle,
 } from 'lucide-react';
+import { useLiveSync } from './ui/LiveSyncProvider';
 import { useToast } from './ui/ToastProvider';
 import { logAndFormatError } from '@/lib/friendlyError';
 
@@ -89,6 +90,7 @@ export default function RemindersPanel({
   onBadgeCountChange?: (count: number) => void;
 }) {
   const { pushToast } = useToast();
+  const { subscribe } = useLiveSync();
   const [data, setData] = useState<RemindersPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [actingId, setActingId] = useState<string | null>(null);
@@ -159,13 +161,13 @@ export default function RemindersPanel({
     }
   }, [selectedVoiceId]);
 
-  const loadReminders = useCallback(async () => {
-    setLoading(true);
+  const loadReminders = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch('/api/reminders', { cache: 'no-store' });
       const json = (await res.json()) as RemindersPayload & { error?: string };
       if (!res.ok) {
-        pushToast(json.error ?? 'Failed to load reminders.', 'error');
+        if (!silent) pushToast(json.error ?? 'Failed to load reminders.', 'error');
         return;
       }
       setData(json);
@@ -177,11 +179,18 @@ export default function RemindersPanel({
         setActiveGroup('overdue');
       }
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Network error', 'error');
+      if (!silent) pushToast(err instanceof Error ? err.message : 'Network error', 'error');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [activeGroup, onBadgeCountChange, pushToast]);
+
+  useEffect(() => {
+    return subscribe(['reminders'], () => {
+      void loadReminders(true);
+      void loadVoiceProfiles();
+    });
+  }, [subscribe, loadReminders, loadVoiceProfiles]);
 
   useEffect(() => {
     void loadReminders();

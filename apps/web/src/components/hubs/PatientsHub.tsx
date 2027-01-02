@@ -21,6 +21,7 @@ import {
   SubTabBar,
 } from '../ui/Primitives';
 import { useToast } from '../ui/ToastProvider';
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useUiMode } from '../ui/UiModeProvider';
 import { logAndFormatError } from '@/lib/friendlyError';
 
@@ -58,6 +59,7 @@ export default function PatientsHub({
   onPendingBookingsCountChange?: (count: number) => void;
 }) {
   const { pushToast } = useToast();
+  const { subscribe } = useLiveSync();
   const { isAdmin } = useUiMode();
   const [subTab, setSubTab] = useState<PatientsSubTab>(initialSubTab);
   const [suggestions, setSuggestions] = useState<KbTrainingSuggestion[]>([]);
@@ -104,6 +106,13 @@ export default function PatientsHub({
     if (subTab === 'answers') void loadSuggestions();
     if (subTab === 'inquiries') void loadRoi();
   }, [subTab, loadSuggestions, loadRoi]);
+
+  useEffect(() => {
+    return subscribe(['inbox', 'calendar', 'queue', 'leads'], () => {
+      if (subTab === 'inquiries') void loadRoi();
+      if (subTab === 'answers') void loadSuggestions();
+    });
+  }, [subscribe, subTab, loadRoi, loadSuggestions]);
 
   const handleMine = async () => {
     setMining(true);

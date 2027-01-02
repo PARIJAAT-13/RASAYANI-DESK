@@ -31,7 +31,11 @@ export class OutboundApiPoller {
   private readonly pollIntervalMs: number;
 
   constructor(private readonly options: OutboundApiPollerOptions) {
-    this.pollIntervalMs = options.pollIntervalMs ?? 3_000;
+    const envMs = Number(process.env.OUTBOUND_POLL_INTERVAL_MS ?? '');
+    const resolved =
+      options.pollIntervalMs ??
+      (Number.isFinite(envMs) && envMs >= 250 ? Math.floor(envMs) : 800);
+    this.pollIntervalMs = resolved;
   }
 
   start(): void {

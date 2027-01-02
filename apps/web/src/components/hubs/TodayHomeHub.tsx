@@ -24,6 +24,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { DrawerModal, StatCard } from '../ui/Primitives';
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useToast } from '../ui/ToastProvider';
 import { logAndFormatError } from '@/lib/friendlyError';
 
@@ -66,6 +67,7 @@ export default function TodayHomeHub({
   onRecordCreated,
 }: TodayHomeHubProps) {
   const { pushToast } = useToast();
+  const { subscribe, triggerImmediatePulse } = useLiveSync();
   const [loading, setLoading] = useState(true);
   const [threads, setThreads] = useState<InboxThread[]>([]);
   const [pendingBookings, setPendingBookings] = useState<PendingBookingItem[]>([]);
@@ -107,8 +109,8 @@ export default function TodayHomeHub({
     payment_mode: 'UPI' as 'UPI' | 'CASH' | 'CARD' | 'BANK',
   });
 
-  const loadTodayData = useCallback(async () => {
-    setLoading(true);
+  const loadTodayData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const todayStr = getISTDateString();
       const [inboxRes, recRes, callsRes, calRes, remRes, roughRes] = await Promise.allSettled([
@@ -161,13 +163,22 @@ export default function TodayHomeHub({
         setRoughDraftsCount(json.count ?? 0);
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadTodayData();
+    void loadTodayData(false);
   }, [loadTodayData]);
+
+  useEffect(() => {
+    return subscribe(
+      ['inbox', 'ledger', 'drafts', 'queue', 'calendar', 'calls', 'gateway'],
+      () => {
+        void loadTodayData(true);
+      }
+    );
+  }, [subscribe, loadTodayData]);
 
   const waitingThreads = useMemo(
     () =>
@@ -230,6 +241,7 @@ export default function TodayHomeHub({
         return;
       }
       setPendingBookings((prev) => prev.filter((b) => b.id !== bookingId));
+      triggerImmediatePulse();
       pushToast(
         action === 'confirm'
           ? 'Appointment confirmed and patient notified.'

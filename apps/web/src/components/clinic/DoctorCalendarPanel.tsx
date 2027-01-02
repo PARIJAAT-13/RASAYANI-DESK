@@ -6,6 +6,7 @@ import type { GeneratedDaySlot } from '@rasayani/shared/clinicSuite';
 import type { ClinicResource } from '@rasayani/shared/types';
 import { CalendarDays, CheckCircle2, RefreshCw, Ticket, X } from 'lucide-react';
 import { StatusBadge } from '../ui/Primitives';
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useToast } from '../ui/ToastProvider';
 
 interface ResourceGridRow {
@@ -15,6 +16,7 @@ interface ResourceGridRow {
 
 export default function DoctorCalendarPanel() {
   const { pushToast } = useToast();
+  const { subscribe } = useLiveSync();
   const [dateStr, setDateStr] = useState(getISTDateString());
   const [grid, setGrid] = useState<ResourceGridRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -31,8 +33,8 @@ export default function DoctorCalendarPanel() {
   });
   const [booking, setBooking] = useState(false);
 
-  const loadCalendar = useCallback(async () => {
-    setLoading(true);
+  const loadCalendar = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch(`/api/clinic/calendar?date=${encodeURIComponent(dateStr)}`, {
         cache: 'no-store',
@@ -46,13 +48,19 @@ export default function DoctorCalendarPanel() {
         setMigrationPending(Boolean(json.migrationPending));
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [dateStr]);
 
   useEffect(() => {
-    void loadCalendar();
+    void loadCalendar(false);
   }, [loadCalendar]);
+
+  useEffect(() => {
+    return subscribe(['calendar'], () => {
+      void loadCalendar(true);
+    });
+  }, [subscribe, loadCalendar]);
 
   const handleBookSlot = async (e: React.FormEvent) => {
     e.preventDefault();
