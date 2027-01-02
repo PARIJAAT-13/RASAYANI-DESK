@@ -1,4 +1,5 @@
 import {
+  classifyFinancialDirection,
   formatINR,
   formatIST,
   getISTDayBounds,
@@ -37,6 +38,9 @@ export interface CommandHandlerDeps {
 function commandToAction(cmd: ParsedSlashCommand['command']): GuardedAction {
   switch (cmd) {
     case 'paid':
+    case 'income':
+    case 'collect':
+    case 'received':
     case 'due':
       return 'create_record';
     case 'undo':
@@ -110,7 +114,10 @@ export async function handleSlashCommand(
   const activeStaff = staff!;
 
   switch (parsed.command) {
-    case 'paid': {
+    case 'paid':
+    case 'income':
+    case 'collect':
+    case 'received': {
       let amountInr = parsed.amountInr;
       if (amountInr === null && event.quotedText) {
         amountInr =
@@ -122,48 +129,59 @@ export async function handleSlashCommand(
         outboundQueue.enqueue({
           orgId: org.id,
           chatJid: event.chatJid,
-          text: `${botReplyPrefix} ⚠️ Please specify an amount, e.g. /paid 1500 Ramesh consultation`,
+          text: `${botReplyPrefix} ⚠️ Please specify an amount, e.g. /paid 1000 to Ramesh (expense) or /received 1000 from Ramesh (collection).`,
           quotedWaMessageId: event.waMessageId,
         });
         return true;
       }
 
+      const direction =
+        parsed.direction ??
+        classifyFinancialDirection(parsed.rawArgs, parsed.command);
+      const isExpense = direction === 'expense';
+      const defaultDesc = isExpense ? 'Expense paid out' : 'Collection received';
       const description =
-        parsed.description === 'Payment received' && event.quotedText
+        (parsed.description === 'Expense paid out' ||
+          parsed.description === 'Collection received' ||
+          parsed.description === 'Payment received') &&
+        event.quotedText
           ? event.quotedText
-          : parsed.description;
+          : parsed.description || defaultDesc;
 
       const record = await repo.createLedgerRecord(
         {
           org_id: org.id,
-          record_type: 'payment',
+          record_type: isExpense ? 'expense' : 'payment',
           status: 'paid',
           amount_inr: amountInr,
           party_name: parsed.partyName,
           description,
+          category: isExpense ? 'clinic_expense' : 'collection',
           source_channel: 'slash_command',
           source_chat_jid: event.chatJid,
           source_wa_message_id: event.waMessageId,
           created_by_phone: activeStaff.phone_e164,
           created_by_role: activeStaff.role,
-          metadata: { command: '/paid' },
+          metadata: { command: `/${parsed.command}`, direction },
         },
         {
           actorType: 'whatsapp_user',
           actorIdentifier: activeStaff.phone_e164,
           actorRole: activeStaff.role,
-          reason: '/paid slash command',
+          reason: `/${parsed.command} slash command (${direction})`,
         }
       );
 
       outboundQueue.enqueue({
         orgId: org.id,
         chatJid: event.chatJid,
-        text: `${botReplyPrefix} ✅ Logged ${record.short_code}: Paid ${formatINR(record.amount_inr)} — ${record.description}`,
+        text: isExpense
+          ? `${botReplyPrefix} 💸 Logged ${record.short_code} — Expense (Paid Out): ${formatINR(record.amount_inr)} — ${record.description}`
+          : `${botReplyPrefix} 💰 Logged ${record.short_code} — Collection (Received): ${formatINR(record.amount_inr)} — ${record.description}`,
         quotedWaMessageId: event.waMessageId,
       });
 
-      if (deps.eventBus) {
+      if (!isExpense && deps.eventBus) {
         await deps.eventBus.emit({
           type: 'payment.logged',
           orgId: org.id,
@@ -333,7 +351,9 @@ export async function handleSlashCommand(
 
       const lines = [
         `${botReplyPrefix} 📊 Today (${dateLabel} IST) — ${org.name}`,
-        `• Paid: ${formatINR(summary.paidTotalInr)} (${summary.paidCount} entries)`,
+        `• Collection (Received): ${formatINR(summary.paidTotalInr)} (${summary.paidCount} entries)`,
+        `• Expenses (Paid Out): ${formatINR(summary.expenseTotalInr)} (${summary.expenseCount} entries)`,
+        `• Net Today: ${formatINR(summary.netTotalInr)}`,
         `• Open Dues: ${formatINR(summary.dueOpenTotalInr)} (${summary.dueOpenCount} open)`,
         `• Drafts Awaiting Approval: ${summary.draftsCount} (${formatINR(summary.draftsTotalInr)})`,
         `• Bookings: ${summary.bookingsCount} | Follow-ups: ${summary.followupCount}`,

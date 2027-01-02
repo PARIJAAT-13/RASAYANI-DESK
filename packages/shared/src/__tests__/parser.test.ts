@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  classifyFinancialDirection,
+  computeFinancialTotals,
   defaultPlus24hIST,
   formatIST,
   getISTDayBounds,
+  isExpenseRecord,
+  isIncomeRecord,
   parseAmountINR,
   parseDateIST,
   parseDeterministicMessage,
@@ -121,5 +125,52 @@ describe('parseEmojiReaction & top-level deterministic router', () => {
     expect(
       parseDeterministicMessage({ text: 'Doctor will reach clinic at 11am' })
     ).toBeNull();
+  });
+});
+
+describe('Financial direction classification & Today aggregation', () => {
+  const now = new Date('2027-01-03T06:30:00.000Z');
+
+  it('classifies /paid 1000 to ramesh, /paid for ..., gave to, diya, and bare /paid as expense', () => {
+    expect(parseSlashCommand('/paid 1000 to ramesh', now)?.direction).toBe('expense');
+    expect(parseSlashCommand('/paid 1000 for electricity', now)?.direction).toBe('expense');
+    expect(parseSlashCommand('/paid 1000 ramesh', now)?.direction).toBe('expense');
+    expect(classifyFinancialDirection('ramesh ko 1000 diya')).toBe('expense');
+    expect(classifyFinancialDirection('gave to vendor 500')).toBe('expense');
+    expect(classifyFinancialDirection('1000 herbs', '#expense')).toBe('expense');
+  });
+
+  it('classifies /received, /collect, /income, and paid/received from as income', () => {
+    expect(parseSlashCommand('/received 1000 from ramesh', now)?.direction).toBe('income');
+    expect(parseSlashCommand('/collect 1500 anita', now)?.direction).toBe('income');
+    expect(parseSlashCommand('/income 1000 ramesh', now)?.direction).toBe('income');
+    expect(parseSlashCommand('/paid 1000 from ramesh', now)?.direction).toBe('income');
+    expect(classifyFinancialDirection('1000 ramesh', '#income')).toBe('income');
+    expect(classifyFinancialDirection('received from suresh 750')).toBe('income');
+  });
+
+  it('strictly excludes expense/payout/debit from Today Collection and computes Net Today', () => {
+    const todayIso = '2027-01-03T05:00:00.000Z';
+    const records = [
+      { record_type: 'expense', status: 'paid', amount_inr: 1000, category: 'clinic_expense', created_at: todayIso },
+      { record_type: 'payment', status: 'paid', amount_inr: 2500, category: 'collection', created_at: todayIso },
+      { record_type: 'payment', status: 'paid', amount_inr: 300, metadata: { direction: 'expense' }, created_at: todayIso },
+      { record_type: 'payment', status: 'void', amount_inr: 5000, created_at: todayIso },
+      { record_type: 'payment', status: 'draft_pending_approval', amount_inr: 900, created_at: todayIso },
+    ];
+
+    expect(isExpenseRecord(records[0])).toBe(true);
+    expect(isIncomeRecord(records[0])).toBe(false);
+    expect(isExpenseRecord(records[2])).toBe(true);
+    expect(isIncomeRecord(records[2])).toBe(false);
+
+    const totals = computeFinancialTotals(records, { onlyDateIst: '2027-01-03' });
+    expect(totals).toEqual({
+      collectionTotal: 2500,
+      collectionCount: 1,
+      expenseTotal: 1300,
+      expenseCount: 2,
+      netTotal: 1200,
+    });
   });
 });

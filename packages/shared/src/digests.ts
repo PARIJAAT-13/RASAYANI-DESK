@@ -2,6 +2,7 @@ import {
   formatINR,
   getISTDateString,
   getISTDayBounds,
+  isIncomeRecord,
 } from './parser.js';
 import { extractFirstName, sanitizeForStaffGroup } from './privacy.js';
 import type { LedgerRecord, PaymentMode } from './types.js';
@@ -160,9 +161,9 @@ export function computeOwnerDigestMetrics(
       continue;
     }
 
-    // 1. Today's Collections (paid records created or settled today)
+    // 1. Today's Collections (incoming payments only — expenses excluded)
     if (
-      (rec.status === 'paid' || rec.record_type === 'payment') &&
+      isIncomeRecord(rec) &&
       (createdToday || updatedToday)
     ) {
       collectionsTotalInr += amt;

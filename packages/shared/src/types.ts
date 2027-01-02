@@ -956,7 +956,7 @@ export type PaymentMode = 'UPI' | 'CASH' | 'CARD' | 'BANK';
 
 export interface AIExtractionResult {
   is_actionable: boolean;
-  record_type: 'payment' | 'due' | 'task' | 'booking' | 'stock' | 'followup' | 'none';
+  record_type: 'payment' | 'expense' | 'due' | 'task' | 'booking' | 'stock' | 'followup' | 'none';
   status_hint: 'paid' | 'pending' | 'open';
   entity_name: string | null;
   amount: number | null;
@@ -1041,6 +1041,9 @@ export interface FailedEvent {
 
 export type SlashCommandName =
   | 'paid'
+  | 'income'
+  | 'collect'
+  | 'received'
   | 'due'
   | 'undo'
   | 'edit'
@@ -1058,6 +1061,7 @@ export interface ParsedSlashCommand {
   description: string;
   dueAtIso: string | null;
   statusPatch: RecordStatus | null;
+  direction?: 'expense' | 'income' | null;
   rawArgs: string;
 }
 
@@ -1077,6 +1081,7 @@ export interface ParsedHashtagMessage {
   partyName: string | null;
   description: string;
   dueAtIso: string | null;
+  direction?: 'expense' | 'income' | null;
 }
 
 export type EmojiIntent =

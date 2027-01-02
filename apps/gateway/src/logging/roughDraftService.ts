@@ -211,7 +211,12 @@ export class RoughDraftService {
       botReplyPrefix: string;
       logger: Logger;
       nowFn?: () => Date;
-      onDraftCaptured?: (chatJid: string, draftRef: string, rawText: string) => Promise<void>;
+      onDraftCaptured?: (
+        chatJid: string,
+        draftRef: string,
+        rawText: string,
+        suggestedHashtag?: string | null
+      ) => Promise<void>;
       onDraftPromptSent?: (waMessageId: string, chatJid: string, draftRef: string) => Promise<void>;
     }
   ) {}
@@ -272,7 +277,12 @@ export class RoughDraftService {
       },
     });
 
-    await this.deps.onDraftCaptured?.(event.chatJid, draft.draft_ref, rawText);
+    await this.deps.onDraftCaptured?.(
+      event.chatJid,
+      draft.draft_ref,
+      rawText,
+      completeness.suggestedHashtag
+    );
 
     return draft;
   }
@@ -323,7 +333,7 @@ export class RoughDraftService {
       amountInr: amt,
       chatJid: input.chatJid,
       waMessageId: draft.source_wa_msg_id ?? draft.draft_ref,
-      metadata: { from_draft_ref: draft.draft_ref, via: 'touch_menu_poll' },
+      metadata: { from_draft_ref: draft.draft_ref, via: 'touch_menu_button' },
       silent: true,
     });
 

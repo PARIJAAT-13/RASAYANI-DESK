@@ -3,6 +3,8 @@ import path from 'node:path';
 import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
+  generateWAMessageFromContent,
+  proto,
   useMultiFileAuthState,
   type Contact,
   type WAMessage,
@@ -16,12 +18,24 @@ import {
   type GatewayConnectionState,
   type GatewayControlCommand,
 } from '@rasayani/shared/liveSync';
+import { formatNumberedButtonFallback } from '@rasayani/shared/touchMenu';
 import type { GatewayConfig } from '../config.js';
 import type { SupabaseRepo } from '../db/supabase.js';
 import type { WaGatewayLiveState } from '../health/heartbeat.js';
-import type { PollVotePayload, SentPollResult } from '../touch/touchMenuService.js';
 import { extractPhoneFromJid, type LidResolver } from './extractor.js';
 import type { OutboundQueue } from './outboundQueue.js';
+
+export interface InteractiveButtonsPayload {
+  title?: string;
+  body: string;
+  footer?: string;
+  buttons: Array<{ id: string; label: string }>;
+}
+
+export interface SentInteractiveButtonsResult {
+  messageId: string | null;
+  usedFallback: boolean;
+}
 
 export interface WhatsAppClientDeps {
   config: GatewayConfig;
@@ -29,7 +43,6 @@ export interface WhatsAppClientDeps {
   outboundQueue: OutboundQueue;
   logger: Logger;
   onMessage: (msg: WAMessage) => Promise<void>;
-  onPollVote?: (vote: PollVotePayload) => Promise<void>;
   onReaction?: (reaction: {
     chatJid: string;
     targetWaMessageId: string;
@@ -214,35 +227,102 @@ export class WhatsAppClient implements LidResolver {
     return this.socket?.user?.id ?? null;
   }
 
-  async sendPoll(
+  async sendInteractiveButtons(
     chatJid: string,
-    name: string,
-    values: string[],
-    selectableCount = 1
-  ): Promise<SentPollResult | null> {
+    payload: InteractiveButtonsPayload
+  ): Promise<SentInteractiveButtonsResult> {
     if (!this.socket) {
       throw new Error('WhatsApp socket is not connected');
     }
-    const res = await this.socket.sendMessage(chatJid, {
-      poll: {
-        name,
-        values,
-        selectableCount,
-      },
-    });
-    const messageId = res?.key?.id;
-    const secret = res?.message?.messageContextInfo?.messageSecret;
-    if (!messageId || !secret) {
+
+    const fallbackCardText = formatNumberedButtonFallback(payload);
+
+    try {
+      const interactiveMessage = proto.Message.InteractiveMessage.create({
+        header: payload.title
+          ? proto.Message.InteractiveMessage.Header.create({
+              title: payload.title,
+              hasMediaAttachment: false,
+            })
+          : undefined,
+        body: proto.Message.InteractiveMessage.Body.create({
+          text: payload.body,
+        }),
+        footer: payload.footer
+          ? proto.Message.InteractiveMessage.Footer.create({
+              text: payload.footer,
+            })
+          : undefined,
+        nativeFlowMessage: proto.Message.InteractiveMessage.NativeFlowMessage.create({
+          buttons: payload.buttons.map((btn) => ({
+            name: 'quick_reply',
+            buttonParamsJson: JSON.stringify({
+              display_text: btn.label,
+              id: btn.id,
+            }),
+          })),
+          messageParamsJson: '',
+          messageVersion: 1,
+        }),
+      });
+
+      const content: proto.IMessage = {
+        viewOnceMessage: {
+          message: {
+            messageContextInfo: {
+              deviceListMetadata: {},
+              deviceListMetadataVersion: 2,
+            },
+            interactiveMessage,
+          },
+        },
+      };
+
+      const waMsg = generateWAMessageFromContent(chatJid, content, {
+        userJid: this.socket.user?.id ?? chatJid,
+      });
+
+      const msgId = waMsg.key.id;
+      if (!msgId || !waMsg.message) {
+        throw new Error('Generated interactive button message missing id or body');
+      }
+
+      const relayedId = await this.socket.relayMessage(chatJid, waMsg.message, {
+        messageId: msgId,
+        additionalNodes: [
+          {
+            tag: 'biz',
+            attrs: {},
+            content: [
+              {
+                tag: 'interactive',
+                attrs: { type: 'native_flow', v: '1' },
+                content: [
+                  {
+                    tag: 'native_flow',
+                    attrs: { name: 'quick_reply' },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      const finalId = relayedId || msgId;
+      if (!finalId) {
+        throw new Error('relayMessage returned no message id for interactive buttons');
+      }
+
+      return { messageId: finalId, usedFallback: false };
+    } catch (err) {
       this.deps.logger.warn(
-        { chatJid, hasId: Boolean(messageId), hasSecret: Boolean(secret) },
-        'Sent poll missing id or messageSecret'
+        { err, chatJid, buttonCount: payload.buttons.length },
+        'Interactive button relay failed; falling back to numbered text card'
       );
-      return null;
+      const fallbackId = await this.sendText(chatJid, fallbackCardText);
+      return { messageId: fallbackId, usedFallback: true };
     }
-    return {
-      messageId,
-      messageSecretB64: Buffer.from(secret).toString('base64'),
-    };
   }
 
   async sendText(
@@ -321,6 +401,11 @@ export class WhatsAppClient implements LidResolver {
 
     sock.ev.on('creds.update', saveCreds);
 
+    // Strictly never sync personal WhatsApp chat history into inbox_threads
+    sock.ev.on('messaging-history.set', () => {
+      logger.debug('Ignoring WhatsApp messaging-history.set per clinic privacy policy');
+    });
+
     sock.ev.on('contacts.upsert', (contacts) => {
       void this.ingestContacts(contacts);
     });
@@ -367,74 +452,12 @@ export class WhatsAppClient implements LidResolver {
     sock.ev.on('messages.upsert', (upsert) => {
       if (upsert.type !== 'notify' && upsert.type !== 'append') return;
       for (const msg of upsert.messages) {
-        // Also intercept pollUpdateMessage inside messages.upsert (some WA versions emit here)
-        const pollUpdate = msg.message?.pollUpdateMessage;
-        if (pollUpdate?.pollCreationMessageKey?.id && pollUpdate.vote?.encPayload && pollUpdate.vote.encIv && this.deps.onPollVote) {
-          const chatJid = msg.key?.remoteJid ?? pollUpdate.pollCreationMessageKey.remoteJid ?? '';
-          const voterJid =
-            (chatJid.endsWith('@g.us') ? msg.key?.participant : chatJid) ||
-            msg.key?.participant ||
-            chatJid;
-          const creatorJid =
-            pollUpdate.pollCreationMessageKey.participant ||
-            this.socket?.user?.id ||
-            '';
-          void this.deps.onPollVote({
-            pollMsgId: pollUpdate.pollCreationMessageKey.id,
-            chatJid,
-            pollCreatorJid: creatorJid,
-            voterJid,
-            voterPhone: extractPhoneFromJid(voterJid),
-            voteTimestampMs: pollUpdate.senderTimestampMs ? Number(pollUpdate.senderTimestampMs) : undefined,
-            encPayload: pollUpdate.vote.encPayload,
-            encIv: pollUpdate.vote.encIv,
-          }).catch((err) => {
-            logger.warn({ err }, 'Error handling pollUpdateMessage in upsert');
-          });
-          continue;
-        }
-
         void this.deps.onMessage(msg).catch((err) => {
           logger.error(
             { err, waMessageId: msg.key?.id },
             'Unhandled error in messages.upsert listener'
           );
         });
-      }
-    });
-
-    sock.ev.on('messages.update', (updates) => {
-      if (!this.deps.onPollVote) return;
-      for (const upd of updates) {
-        const pollUpdates = upd.update?.pollUpdates;
-        if (!pollUpdates || pollUpdates.length === 0) continue;
-        const chatJid = upd.key?.remoteJid ?? '';
-        for (const pu of pollUpdates) {
-          const pollMsgId =
-            pu.pollUpdateMessageKey?.id ?? upd.key?.id ?? '';
-          const rawVote = pu.vote as
-            | { encPayload?: Uint8Array | null; encIv?: Uint8Array | null }
-            | null
-            | undefined;
-          if (!pollMsgId || !rawVote?.encPayload || !rawVote.encIv) continue;
-          const voterJid =
-            pu.pollUpdateMessageKey?.participant ||
-            upd.key?.participant ||
-            chatJid;
-          const creatorJid = this.socket?.user?.id ?? '';
-          void this.deps.onPollVote({
-            pollMsgId,
-            chatJid,
-            pollCreatorJid: creatorJid,
-            voterJid,
-            voterPhone: extractPhoneFromJid(voterJid),
-            voteTimestampMs: pu.senderTimestampMs ? Number(pu.senderTimestampMs) : undefined,
-            encPayload: rawVote.encPayload,
-            encIv: rawVote.encIv,
-          }).catch((err) => {
-            logger.warn({ err }, 'Error handling pollUpdates in messages.update');
-          });
-        }
       }
     });
 

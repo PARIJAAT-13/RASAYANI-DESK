@@ -431,8 +431,148 @@ function extractPartyName(cleanedText: string): string | null {
   return null;
 }
 
+const EXPENSE_HINT_RE =
+  /\b(?:paid\s+to|paid\s+for|gave\s+to|given\s+to|sent\s+to|transfer(?:red)?\s+to|to\s+[a-z]+|for\s+[a-z]+|diya|de\s+diya|diye|kharcha|expense|payout|debit|spent|bought|purchased|vendor|supplier|bill\s+paid|salary|rent)\b/i;
+const INCOME_HINT_RE =
+  /\b(?:received\s+from|collected\s+from|paid\s+from|payment\s+from|fee\s+from|received|collected|from\s+[a-z]+|aaya|aaye|mila|mile|mil\s+gaya|credit|collection|income)\b/i;
+
 /**
- * Parses slash commands: /paid, /due, /undo, /edit, /today
+ * Determines whether a financial message is an Outflow ('expense') or Inflow ('income').
+ * Rules:
+ * - Explicit inflow commands (/income, /collect, /received, #income) -> 'income'
+ * - Explicit outflow commands (/expense, #expense, #vendor) -> 'expense'
+ * - For /paid or #paid:
+ *   - Explicit inflow phrases ('from <party>', 'received', 'collected', 'aaya', 'mila') -> 'income'
+ *   - Outflow phrases ('to <party>', 'for ...', 'gave to', 'diya', etc.) -> 'expense'
+ *   - Bare '/paid <amount> <party>' defaults safely to 'expense' (Paid Out)
+ */
+export function classifyFinancialDirection(
+  text: string,
+  commandOrTag?: string | null
+): 'expense' | 'income' {
+  const cmd = (commandOrTag ?? '').trim().toLowerCase().replace(/^[/#]+/, '');
+  if (cmd === 'income' || cmd === 'collect' || cmd === 'received' || cmd === 'collection') {
+    return 'income';
+  }
+  if (cmd === 'expense' || cmd === 'vendor' || cmd === 'vendor_payment' || cmd === 'payout') {
+    return 'expense';
+  }
+
+  const trimmed = (text ?? '').trim();
+  if (INCOME_HINT_RE.test(trimmed) && !/\b(?:paid\s+to|gave\s+to|diya|de\s+diya)\b/i.test(trimmed)) {
+    return 'income';
+  }
+  if (EXPENSE_HINT_RE.test(trimmed)) {
+    return 'expense';
+  }
+
+  // Bare /paid <amount> <party> defaults to expense (Paid Out)
+  return 'expense';
+}
+
+export interface FinancialRecordLike {
+  record_type?: string | null;
+  status?: string | null;
+  category?: string | null;
+  amount_inr?: number | null;
+  metadata?: Record<string, unknown> | null;
+  created_at?: string | null;
+}
+
+const EXPENSE_CATEGORIES = new Set([
+  'expense',
+  'clinic_expense',
+  'vendor_payment',
+  'payout',
+  'debit',
+  'supplies',
+  'utilities',
+  'salary',
+  'rent',
+]);
+
+const INCOME_CATEGORIES = new Set(['income', 'collection', 'credit']);
+
+export function isExpenseRecord(rec: FinancialRecordLike): boolean {
+  const type = (rec.record_type ?? '').toLowerCase();
+  const cat = (rec.category ?? '').toLowerCase();
+  const metaDir =
+    rec.metadata && typeof rec.metadata.direction === 'string'
+      ? rec.metadata.direction.toLowerCase()
+      : '';
+  return (
+    type === 'expense' ||
+    type === 'payout' ||
+    type === 'debit' ||
+    metaDir === 'expense' ||
+    EXPENSE_CATEGORIES.has(cat)
+  );
+}
+
+export function isIncomeRecord(rec: FinancialRecordLike): boolean {
+  if (rec.status === 'void' || rec.status === 'draft_pending_approval') {
+    return false;
+  }
+  if (isExpenseRecord(rec)) return false;
+
+  const type = (rec.record_type ?? '').toLowerCase();
+  const cat = (rec.category ?? '').toLowerCase();
+  const metaDir =
+    rec.metadata && typeof rec.metadata.direction === 'string'
+      ? rec.metadata.direction.toLowerCase()
+      : '';
+
+  if (metaDir === 'income') return true;
+  if (INCOME_CATEGORIES.has(cat)) return true;
+  if (type === 'income' || type === 'collection' || type === 'credit') return true;
+  if (type === 'payment') return true;
+  return rec.status === 'paid' && type !== 'due' && type !== 'booking' && type !== 'stock' && type !== 'followup' && type !== 'task' && type !== 'escalation';
+}
+
+export interface FinancialTotals {
+  collectionTotal: number;
+  collectionCount: number;
+  expenseTotal: number;
+  expenseCount: number;
+  netTotal: number;
+}
+
+export function computeFinancialTotals(
+  records: FinancialRecordLike[],
+  options?: { onlyDateIst?: string }
+): FinancialTotals {
+  let collectionTotal = 0;
+  let collectionCount = 0;
+  let expenseTotal = 0;
+  let expenseCount = 0;
+
+  for (const r of records) {
+    if (r.status === 'void' || r.status === 'draft_pending_approval') continue;
+    if (options?.onlyDateIst && r.created_at) {
+      const createdDate = getISTDateString(new Date(r.created_at));
+      if (createdDate !== options.onlyDateIst) continue;
+    }
+    const amt = typeof r.amount_inr === 'number' && Number.isFinite(r.amount_inr) ? r.amount_inr : 0;
+    if (isExpenseRecord(r)) {
+      expenseTotal += amt;
+      expenseCount += 1;
+    } else if (isIncomeRecord(r)) {
+      collectionTotal += amt;
+      collectionCount += 1;
+    }
+  }
+
+  return {
+    collectionTotal,
+    collectionCount,
+    expenseTotal,
+    expenseCount,
+    netTotal: collectionTotal - expenseTotal,
+  };
+}
+
+/**
+ * Parses slash commands: /paid, /income, /collect, /received, /due, /undo, /edit, /today
  */
 export function parseSlashCommand(
   text: string,
@@ -440,7 +580,7 @@ export function parseSlashCommand(
 ): ParsedSlashCommand | null {
   const trimmed = text.trim();
   const cmdMatch = trimmed.match(
-    /^\/(paid|due|undo|edit|today|digest|roster|recall)\b([\s\S]*)$/i
+    /^\/(paid|income|collect|received|due|undo|edit|today|digest|roster|recall)\b([\s\S]*)$/i
   );
   if (!cmdMatch) return null;
 
@@ -462,6 +602,7 @@ export function parseSlashCommand(
       description: `IST ${command} request`,
       dueAtIso: null,
       statusPatch: null,
+      direction: null,
       rawArgs,
     };
   }
@@ -476,6 +617,7 @@ export function parseSlashCommand(
       description: rawArgs || 'Undo last record',
       dueAtIso: null,
       statusPatch: null,
+      direction: null,
       rawArgs,
     };
   }
@@ -512,11 +654,12 @@ export function parseSlashCommand(
       description,
       dueAtIso: null,
       statusPatch,
+      direction: null,
       rawArgs,
     };
   }
 
-  // /paid or /due
+  // /paid, /income, /collect, /received, or /due
   const amountRes = parseAmountINR(rawArgs, { allowBareNumber: true });
   const dateRes = command === 'due' ? parseDateIST(rawArgs, now) : null;
   const cleaned = cleanTextForDescription(rawArgs, [
@@ -524,6 +667,14 @@ export function parseSlashCommand(
     dateRes?.matchedText,
   ]);
   const partyName = extractPartyName(cleaned);
+  const direction =
+    command === 'due' ? null : classifyFinancialDirection(rawArgs, command);
+  const fallbackDesc =
+    command === 'due'
+      ? 'Due recorded'
+      : direction === 'expense'
+        ? 'Expense paid out'
+        : 'Collection received';
 
   return {
     kind: 'slash_command',
@@ -531,12 +682,13 @@ export function parseSlashCommand(
     shortCode: null,
     amountInr: amountRes?.amountInr ?? null,
     partyName,
-    description: cleaned || (command === 'paid' ? 'Payment received' : 'Due recorded'),
+    description: cleaned || fallbackDesc,
     dueAtIso:
       command === 'due'
         ? (dateRes?.isoUtc ?? defaultPlus24hIST(now))
         : null,
     statusPatch: null,
+    direction,
     rawArgs,
   };
 }
@@ -590,6 +742,8 @@ export function parseHashtagMessage(
   const dueAtIso =
     dateRes?.isoUtc ??
     (tag === 'followup' || tag === 'due' ? defaultPlus24hIST(now) : null);
+  const direction =
+    tag === 'paid' ? classifyFinancialDirection(cleaned, tag) : null;
 
   return {
     kind: 'hashtag',
@@ -599,6 +753,7 @@ export function parseHashtagMessage(
     partyName,
     description: cleaned || `#${tag} entry`,
     dueAtIso,
+    direction,
   };
 }
 

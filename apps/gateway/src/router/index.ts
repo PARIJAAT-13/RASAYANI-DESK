@@ -26,6 +26,10 @@ import {
   type LidResolver,
 } from '../whatsapp/extractor.js';
 import { evaluateLoopGuard } from '../whatsapp/loopGuard.js';
+import {
+  evaluatePrivacyAllowlist,
+  resolveAllowedClinicGroupJids,
+} from '../whatsapp/privacyAllowlist.js';
 import type { OutboundQueue } from '../whatsapp/outboundQueue.js';
 import { handleSlashCommand } from './commandHandler.js';
 import { handleEmojiReaction } from './emojiHandler.js';
@@ -47,6 +51,7 @@ export interface IngressRouterDeps {
   inboxSync?: InboxSync;
   eventBus?: DomainEventBus;
   lidResolver?: LidResolver;
+  isRegisteredPatient?: (orgId: string, phone: string | null, jid: string) => Promise<boolean>;
   logger: Logger;
 }
 
@@ -91,6 +96,67 @@ export class IngressRouter {
       return;
     }
 
+    // Strict Clinic-Only Privacy Allowlist (BEFORE raw_messages, inboxSync, RoughDraftService, or Gemini)
+    const allowedGroupJids = resolveAllowedClinicGroupJids(
+      config.allowedGroupJids,
+      org
+    );
+    const allowPersonalDms = Boolean(config.allowPersonalDms);
+
+    if (event.isGroup) {
+      const groupDecision = evaluatePrivacyAllowlist({
+        chatJid: event.chatJid,
+        isGroup: true,
+        allowedGroupJids,
+        allowPersonalDms,
+      });
+      if (!groupDecision.allowed) {
+        logger.debug(
+          {
+            chatJid: event.chatJid,
+            ignoredReason: groupDecision.reason,
+          },
+          'Inbound group message dropped by clinic privacy allowlist'
+        );
+        return;
+      }
+    }
+
+    const staff = await repo.getStaffMember(
+      org.id,
+      event.senderPhone,
+      event.senderJid
+    );
+
+    if (!event.isGroup && !allowPersonalDms) {
+      const isPatient =
+        !staff && this.deps.isRegisteredPatient
+          ? await this.deps.isRegisteredPatient(
+              org.id,
+              event.senderPhone,
+              event.senderJid
+            ).catch(() => false)
+          : false;
+      const dmDecision = evaluatePrivacyAllowlist({
+        chatJid: event.chatJid,
+        isGroup: false,
+        allowedGroupJids,
+        allowPersonalDms,
+        isAuthorizedStaff: Boolean(staff),
+        isRegisteredPatient: isPatient,
+      });
+      if (!dmDecision.allowed) {
+        logger.debug(
+          {
+            chatJid: event.chatJid,
+            ignoredReason: dmDecision.reason,
+          },
+          'Inbound DM dropped by clinic privacy allowlist'
+        );
+        return;
+      }
+    }
+
     const { row: rawMessage, duplicate } = await repo.insertRawMessage({
       org_id: org.id,
       wa_message_id: event.waMessageId,
@@ -122,12 +188,6 @@ export class IngressRouter {
     }
 
     try {
-      const staff = await repo.getStaffMember(
-        org.id,
-        event.senderPhone,
-        event.senderJid
-      );
-
       // Update 7: Sync inbound thread to unified team inbox & check STOP opt-out
       if (this.deps.inboxSync) {
         await this.deps.inboxSync
@@ -135,7 +195,7 @@ export class IngressRouter {
           .catch(() => undefined);
       }
 
-      // Update 16: Zero-Typing Tap Menu trigger, Emoji Quick-Actions & 5-Min Stateful Tap Sessions
+      // Update 17: Cascading Interactive Buttons, Numeric 1-4 Fallback, Emoji Quick-Actions & 5-Min Tap Sessions
       if (this.deps.touchMenuService) {
         if (
           event.messageType === 'reaction' &&
@@ -152,12 +212,26 @@ export class IngressRouter {
           return;
         }
 
+        if (event.buttonId && staff) {
+          const handled = await this.deps.touchMenuService.handleButtonTap({
+            chatJid: event.chatJid,
+            senderJid: event.senderJid,
+            senderPhone: event.senderPhone,
+            buttonIdOrChoice: event.buttonId,
+            waMessageId: event.waMessageId,
+          });
+          if (handled) {
+            await repo.updateRawMessageStatus(rawMessage.id, 'matched_core');
+            return;
+          }
+        }
+
         if (
           event.messageType === 'text' &&
           staff &&
           isTouchMenuTrigger(event.bodyText)
         ) {
-          await this.deps.touchMenuService.sendMainTouchMenu(event.chatJid);
+          await this.deps.touchMenuService.sendMainButtonMenu(event.chatJid);
           await repo.updateRawMessageStatus(rawMessage.id, 'matched_core');
           return;
         }
@@ -187,16 +261,15 @@ export class IngressRouter {
               );
             }
             if (applied.cancelled) {
-              outboundQueue.enqueue({
-                orgId: org.id,
-                chatJid: event.chatJid,
-                text: `${config.botReplyPrefix} Cancelled. Send *menu* anytime.`,
-                quotedWaMessageId: event.waMessageId,
-              });
+              await this.deps.touchMenuService.sendPostActionMenu(
+                event.chatJid,
+                'btn:act:cancel',
+                `${config.botReplyPrefix} Cancelled. Tap below or send *menu* anytime.`
+              );
               await repo.updateRawMessageStatus(rawMessage.id, 'matched_core');
               return;
             }
-            event.bodyText = applied.rewrittenText;
+            event.bodyText = applied.rewrittenText.replace(/^\/tag_add(\s+|$)/i, '/tag add$1');
             logger.info(
               {
                 chatJid: event.chatJid,
@@ -205,6 +278,26 @@ export class IngressRouter {
               },
               'Applied active WhatsApp tap session prefix'
             );
+          } else if (
+            event.messageType === 'text' &&
+            /^[1-4]$/.test((event.bodyText ?? '').trim())
+          ) {
+            const recentMenu = await this.deps.touchMenuService.getLatestMenuForChat(
+              event.chatJid
+            );
+            if (recentMenu) {
+              const handled = await this.deps.touchMenuService.handleButtonTap({
+                chatJid: event.chatJid,
+                senderJid: event.senderJid,
+                senderPhone: event.senderPhone,
+                buttonIdOrChoice: (event.bodyText ?? '').trim(),
+                waMessageId: event.waMessageId,
+              });
+              if (handled) {
+                await repo.updateRawMessageStatus(rawMessage.id, 'matched_core');
+                return;
+              }
+            }
           }
         }
       }

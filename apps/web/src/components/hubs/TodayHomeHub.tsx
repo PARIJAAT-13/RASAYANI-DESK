@@ -1,7 +1,11 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { formatINR, getISTDateString } from '@rasayani/shared/parser';
+import {
+  computeFinancialTotals,
+  formatINR,
+  getISTDateString,
+} from '@rasayani/shared/parser';
 import { getIstGreeting, type SelfCheckSeverity } from '@rasayani/shared/uxHelpers';
 import type {
   ClinicResource,
@@ -207,18 +211,10 @@ export default function TodayHomeHub({
     [callTasks]
   );
 
-  const todayCollection = useMemo(() => {
-    const todayIst = getISTDateString();
-    return records
-      .filter((r) => {
-        if (r.status === 'void' || r.status === 'draft_pending_approval') return false;
-        if (r.record_type !== 'payment' && r.status !== 'paid') return false;
-        const createdIst = new Intl.DateTimeFormat('en-CA', {
-          timeZone: 'Asia/Kolkata',
-        }).format(new Date(r.created_at));
-        return createdIst === todayIst;
-      })
-      .reduce((sum, r) => sum + (r.amount_inr ?? 0), 0);
+  const todayFinancials = useMemo(() => {
+    return computeFinancialTotals(records, {
+      onlyDateIst: getISTDateString(),
+    });
   }, [records]);
 
   const totalActionItems =
@@ -470,10 +466,10 @@ export default function TodayHomeHub({
           />
           <StatCard
             label="Today's Collection"
-            value={formatINR(todayCollection)}
-            sublabel="Confirmed payments today"
+            value={formatINR(todayFinancials.collectionTotal)}
+            sublabel={`Expenses: ${formatINR(todayFinancials.expenseTotal)} · Net: ${formatINR(todayFinancials.netTotal)}`}
             icon={<IndianRupee className="h-4 w-4 text-[#0D8A5B]" />}
-            tone="emerald"
+            tone={todayFinancials.netTotal < 0 ? 'amber' : 'emerald'}
             onClick={() => onOpenMoney('cashflow')}
           />
           <StatCard

@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { isExpenseRecord, isIncomeRecord } from '@rasayani/shared/parser';
 import type {
   AIReviewQueueItem,
   AuditAction,
@@ -84,6 +85,9 @@ export interface AuditActorContext {
 export interface TodaySummaryResult {
   paidTotalInr: number;
   paidCount: number;
+  expenseTotalInr: number;
+  expenseCount: number;
+  netTotalInr: number;
   dueOpenTotalInr: number;
   dueOpenCount: number;
   bookingsCount: number;
@@ -424,7 +428,7 @@ export class SupabaseRepo {
   ): Promise<TodaySummaryResult> {
     const { data, error } = await this.client
       .from('ledger_records')
-      .select('record_type, status, amount_inr')
+      .select('record_type, status, amount_inr, category, metadata')
       .eq('org_id', orgId)
       .gte('created_at', startIso)
       .lte('created_at', endIso)
@@ -437,6 +441,9 @@ export class SupabaseRepo {
     const summary: TodaySummaryResult = {
       paidTotalInr: 0,
       paidCount: 0,
+      expenseTotalInr: 0,
+      expenseCount: 0,
+      netTotalInr: 0,
       dueOpenTotalInr: 0,
       dueOpenCount: 0,
       bookingsCount: 0,
@@ -454,7 +461,10 @@ export class SupabaseRepo {
         summary.draftsTotalInr += amount;
         continue;
       }
-      if (row.status === 'paid' || row.record_type === 'payment') {
+      if (isExpenseRecord(row)) {
+        summary.expenseTotalInr += amount;
+        summary.expenseCount += 1;
+      } else if (isIncomeRecord(row)) {
         summary.paidTotalInr += amount;
         summary.paidCount += 1;
       } else if (row.record_type === 'due' && row.status === 'open') {
@@ -469,6 +479,7 @@ export class SupabaseRepo {
       }
     }
 
+    summary.netTotalInr = summary.paidTotalInr - summary.expenseTotalInr;
     return summary;
   }
 

@@ -1,7 +1,12 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { formatINR, formatIST } from '@rasayani/shared/parser';
+import {
+  formatINR,
+  formatIST,
+  isExpenseRecord,
+  isIncomeRecord,
+} from '@rasayani/shared/parser';
 import type {
   AIReviewQueueItem,
   AuditLog,
@@ -164,6 +169,7 @@ export default function BillingHub({
 
   const stats = useMemo(() => {
     let paidTotal = 0;
+    let expenseTotal = 0;
     let openDueTotal = 0;
     let bookingsCount = 0;
     let attentionCount = 0;
@@ -178,7 +184,9 @@ export default function BillingHub({
         draftTotal += amt;
         continue;
       }
-      if (r.status === 'paid' || r.record_type === 'payment') {
+      if (isExpenseRecord(r)) {
+        expenseTotal += amt;
+      } else if (isIncomeRecord(r)) {
         paidTotal += amt;
       } else if (r.record_type === 'due' && r.status === 'open') {
         openDueTotal += amt;
@@ -188,7 +196,16 @@ export default function BillingHub({
         attentionCount += 1;
       }
     }
-    return { paidTotal, openDueTotal, bookingsCount, attentionCount, draftCount, draftTotal };
+    return {
+      paidTotal,
+      expenseTotal,
+      netTotal: paidTotal - expenseTotal,
+      openDueTotal,
+      bookingsCount,
+      attentionCount,
+      draftCount,
+      draftTotal,
+    };
   }, [records]);
 
   const filteredRecords = useMemo(() => {
@@ -272,11 +289,18 @@ export default function BillingHub({
             {/* P&L KPI Cards */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <StatCard
-                label="Collected / Paid"
+                label="Collected (Income)"
                 value={formatINR(stats.paidTotal)}
-                sublabel="Confirmed ledger only (drafts excluded)"
+                sublabel="Incoming payments only (expenses excluded)"
                 icon={<IndianRupee className="h-4 w-4 text-[#0D8A5B]" />}
                 tone="emerald"
+              />
+              <StatCard
+                label="Expenses (Paid Out)"
+                value={formatINR(stats.expenseTotal)}
+                sublabel={`Net Cashflow: ${formatINR(stats.netTotal)}`}
+                icon={<IndianRupee className="h-4 w-4 text-[#B91C1C]" />}
+                tone={stats.expenseTotal > 0 ? 'rose' : 'default'}
               />
               <StatCard
                 label="Open Dues"
@@ -286,16 +310,11 @@ export default function BillingHub({
                 tone="amber"
               />
               <StatCard
-                label="Active Bookings"
-                value={stats.bookingsCount}
-                icon={<CalendarClock className="h-4 w-4 text-[#0F766E]" />}
-                tone="teal"
-              />
-              <StatCard
-                label="Stock & Escalations"
-                value={stats.attentionCount}
-                icon={<AlertTriangle className="h-4 w-4 text-[#B91C1C]" />}
-                tone={stats.attentionCount > 0 ? 'rose' : 'default'}
+                label="Net Today / Total"
+                value={formatINR(stats.netTotal)}
+                sublabel="Collection minus Expenses"
+                icon={<IndianRupee className="h-4 w-4 text-[#0F766E]" />}
+                tone={stats.netTotal < 0 ? 'rose' : 'teal'}
               />
             </div>
 

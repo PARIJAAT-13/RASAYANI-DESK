@@ -5,6 +5,7 @@ export const AIExtractionResultSchema = z.object({
   is_actionable: z.boolean(),
   record_type: z.enum([
     'payment',
+    'expense',
     'due',
     'task',
     'booking',
@@ -68,5 +69,8 @@ Extraction & Confidence Rules:
    - 0.50–0.84: Actionable intent, but a critical detail is ambiguous or missing (e.g., partial name, unclear amount, or unclear whether paid vs due). Set a concise 1-line "clarification_question".
    - 0.20–0.49: Borderline / possibly clinic-related but too vague to act on automatically.
    - 0.00–0.19: Pure social chatter ("good morning", "ok", "thanks", "reach ho gaya", emojis). Set "is_actionable": false and "record_type": "none".
-6. Never hallucinate UTR numbers, amounts, or patient names that are not present in the input.`;
+6. Financial direction rule (CRITICAL):
+   - Use "record_type": "expense" (Paid Out / Outflow) for "paid to <party>", "paid for <item>", "gave to", "diya", "de diya", "kharcha", "spent", "vendor", "supplier", "salary", "rent", or bare "paid <amount> <party>" (unless explicitly received/from).
+   - Use "record_type": "payment" (Collection / Inflow) ONLY for "received from", "collected from", "paid from", "aaya", "mila", "fee from", patient payment received, or incoming UPI credit.
+7. Never hallucinate UTR numbers, amounts, or patient names that are not present in the input.`;
 }

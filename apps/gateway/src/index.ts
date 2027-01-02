@@ -51,7 +51,14 @@ import { DomainEventBus } from './stateMachine/eventBus.js';
 import { RoutingEngine } from './stateMachine/routingEngine.js';
 import { SlaWatchdog } from './stateMachine/slaWatchdog.js';
 import { WhatsAppClient } from './whatsapp/client.js';
-import type { ExtractedWhatsAppEvent } from './whatsapp/extractor.js';
+import {
+  extractPhoneFromJid,
+  type ExtractedWhatsAppEvent,
+} from './whatsapp/extractor.js';
+import {
+  evaluatePrivacyAllowlist,
+  resolveAllowedClinicGroupJids,
+} from './whatsapp/privacyAllowlist.js';
 import { OutboundQueue, type OutboundSendTask } from './whatsapp/outboundQueue.js';
 
 async function main(): Promise<void> {
@@ -196,9 +203,63 @@ async function main(): Promise<void> {
     logger: logger.child({ module: 'assistantScheduler' }),
   });
 
+  const isRegisteredPatient = async (
+    orgId: string,
+    phone: string | null,
+    _jid: string
+  ): Promise<boolean> => {
+    const digits = (phone ?? '').replace(/\D/g, '');
+    if (!digits) return false;
+    const withPlus = `+${digits}`;
+    const { data, error } = await repo.client
+      .from('receptionist_contacts')
+      .select('id, tag')
+      .eq('org_id', orgId)
+      .in('phone_e164', [withPlus, digits])
+      .in('tag', ['existing_patient', 'active_lead'])
+      .limit(1)
+      .maybeSingle();
+    if (error || !data) return false;
+    return true;
+  };
+
+  const checkChatAllowedByPrivacy = async (
+    chatJid: string,
+    senderJid: string,
+    senderPhone: string | null
+  ): Promise<boolean> => {
+    const latestOrg = await repo.getOrganization(config.orgId);
+    const allowedGroupJids = resolveAllowedClinicGroupJids(
+      config.allowedGroupJids,
+      latestOrg
+    );
+    const isGroup = chatJid.endsWith('@g.us');
+    if (isGroup) {
+      return evaluatePrivacyAllowlist({
+        chatJid,
+        isGroup: true,
+        allowedGroupJids,
+        allowPersonalDms: Boolean(config.allowPersonalDms),
+      }).allowed;
+    }
+    if (config.allowPersonalDms) return true;
+    const staff = await repo.getStaffMember(
+      latestOrg.id,
+      senderPhone,
+      senderJid
+    );
+    if (staff) return true;
+    return isRegisteredPatient(latestOrg.id, senderPhone, senderJid).catch(
+      () => false
+    );
+  };
+
   const inboxSync = new InboxSync(
     new SupabaseInboxSyncStore(repo.client),
-    logger.child({ module: 'inboxSync' })
+    logger.child({ module: 'inboxSync' }),
+    () => new Date(),
+    (event) =>
+      checkChatAllowedByPrivacy(event.chatJid, event.senderJid, event.senderPhone)
   );
 
   const broadcastWorker = new BroadcastWorker({
@@ -226,8 +287,15 @@ async function main(): Promise<void> {
     outboundQueue,
     botReplyPrefix: config.botReplyPrefix,
     logger: logger.child({ module: 'roughDraftService' }),
-    onDraftCaptured: async (chatJid, draftRef, rawText) => {
-      await touchMenuServiceRef?.sendHashtagPickerPoll(chatJid, draftRef, rawText).catch(() => undefined);
+    onDraftCaptured: async (chatJid, draftRef, rawText, suggestedTag) => {
+      await touchMenuServiceRef
+        ?.sendDraftHashtagButtons(
+          chatJid,
+          draftRef,
+          rawText,
+          suggestedTag ? [suggestedTag] : undefined
+        )
+        .catch(() => undefined);
     },
     onDraftPromptSent: async (waMsgId, chatJid, draftRef) => {
       await touchMenuServiceRef?.recordActionTarget(waMsgId, chatJid, 'rough_draft', draftRef);
@@ -389,12 +457,41 @@ async function main(): Promise<void> {
     outboundQueue,
     logger: logger.child({ module: 'waClient' }),
     onMessage: async (msg) => {
+      const chatJid = msg.key?.remoteJid ?? '';
+      if (!chatJid) return;
+      const isGroup = chatJid.endsWith('@g.us');
+      const senderJid =
+        (isGroup ? msg.key?.participant : chatJid) ||
+        msg.key?.participant ||
+        chatJid;
+      const keyExtras = msg.key as Record<string, unknown> | undefined;
+      const altJid =
+        (typeof keyExtras?.participantPn === 'string' && keyExtras.participantPn) ||
+        (typeof keyExtras?.senderPn === 'string' && keyExtras.senderPn) ||
+        null;
+      const senderPhone =
+        extractPhoneFromJid(senderJid) ?? extractPhoneFromJid(altJid);
+      const allowed = await checkChatAllowedByPrivacy(
+        chatJid,
+        senderJid,
+        senderPhone
+      );
+      if (!allowed) {
+        logger.debug(
+          { chatJid, isGroup },
+          'Dropped non-clinic message at gateway ingress'
+        );
+        return;
+      }
       await router.handleBaileysMessage(msg);
     },
-    onPollVote: async (vote) => {
-      await touchMenuServiceRef?.handlePollVote(vote);
-    },
     onReaction: async (reaction) => {
+      const allowed = await checkChatAllowedByPrivacy(
+        reaction.chatJid,
+        reaction.senderJid,
+        reaction.senderPhone
+      );
+      if (!allowed) return;
       await touchMenuServiceRef?.handleEmojiActionReaction(reaction);
     },
     getAdminAlertJid: async () => {
@@ -409,19 +506,17 @@ async function main(): Promise<void> {
   const touchMenuService = new TouchMenuService({
     orgId: config.orgId,
     store: new SupabaseTouchMenuStore(repo.client),
-    outboundQueue,
     botReplyPrefix: config.botReplyPrefix,
     logger: logger.child({ module: 'touchMenuService' }),
-    sendPollFn: (chatJid, name, values, selectableCount) =>
-      waClient.sendPoll(chatJid, name, values, selectableCount),
-    getBotJid: () => waClient.getBotJid(),
+    sendButtonsFn: (chatJid, payload) =>
+      waClient.sendInteractiveButtons(chatJid, payload),
     onInstantCommand: async ({ chatJid, senderJid, senderPhone, actionKey }) => {
       const mappedText =
-        actionKey === 'cmd:/next'
+        actionKey === 'btn:act:next' || actionKey === 'cmd:/next'
           ? '/next'
-          : actionKey === 'cmd:/tag_list'
+          : actionKey === 'btn:act:tag_list' || actionKey === 'cmd:/tag_list'
             ? '/tag list'
-            : actionKey === 'cmd:/summary'
+            : actionKey === 'btn:act:summary' || actionKey === 'cmd:/summary'
               ? '/today'
               : actionKey.startsWith('cmd:')
                 ? actionKey.slice(4)
@@ -440,7 +535,7 @@ async function main(): Promise<void> {
         quotedText: null,
         reactionEmoji: null,
         targetWaMessageId: null,
-        rawPayload: { source: 'touch_menu_poll', actionKey },
+        rawPayload: { source: 'touch_menu_button', actionKey },
       });
     },
     onHashtagPicked: async ({ chatJid, senderJid, senderPhone, draftRef, hashtag, dismiss }) => {
@@ -559,6 +654,7 @@ async function main(): Promise<void> {
     inboxSync,
     eventBus,
     lidResolver: waClient,
+    isRegisteredPatient,
     logger: logger.child({ module: 'ingressRouter' }),
   });
 
@@ -653,7 +749,7 @@ function isTransientBaileysError(err: unknown): boolean {
           logger.warn('send_touch_menu requested but no target WhatsApp group JID configured');
           return;
         }
-        await touchMenuService.sendMainTouchMenu(targetJid);
+        await touchMenuService.sendMainButtonMenu(targetJid);
         return;
       }
       await waClient.executeControlCommand(cmd);

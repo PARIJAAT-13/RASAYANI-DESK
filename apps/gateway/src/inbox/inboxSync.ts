@@ -119,18 +119,31 @@ export class InboxSync {
   constructor(
     private readonly store: InboxSyncStore,
     private readonly logger: Logger,
-    private readonly nowFn: () => Date = () => new Date()
+    private readonly nowFn: () => Date = () => new Date(),
+    private readonly allowlistCheck?: (
+      event: ExtractedWhatsAppEvent
+    ) => boolean | Promise<boolean>
   ) {}
 
   async syncInboundMessage(
     orgId: string,
     event: ExtractedWhatsAppEvent
-  ): Promise<{ optedOut: boolean; assignedStaffId: string | null }> {
+  ): Promise<{ optedOut: boolean; assignedStaffId: string | null; dropped?: boolean }> {
     const now = this.nowFn();
     const nowIso = now.toISOString();
     let optedOut = false;
 
     try {
+      if (this.allowlistCheck) {
+        const allowed = await this.allowlistCheck(event);
+        if (!allowed) {
+          this.logger.debug(
+            { orgId, chatJid: event.chatJid, isGroup: event.isGroup },
+            'InboxSync dropped message blocked by clinic privacy allowlist'
+          );
+          return { optedOut: false, assignedStaffId: null, dropped: true };
+        }
+      }
       // Check STOP opt-out on inbound DMs
       if (!event.isGroup && isStopOptOutMessage(event.bodyText) && event.senderPhone) {
         await this.store.markContactOptedOut(orgId, event.senderPhone, nowIso);

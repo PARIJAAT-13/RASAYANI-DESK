@@ -10,6 +10,7 @@ export interface ExtractedWhatsAppEvent {
   fromMe: boolean;
   messageType: MessageType;
   bodyText: string | null;
+  buttonId?: string | null;
   quotedWaMessageId: string | null;
   quotedText: string | null;
   reactionEmoji: string | null;
@@ -82,9 +83,54 @@ export function unwrapMessageContent(
   return current;
 }
 
+export function extractButtonTap(
+  message: proto.IMessage | null | undefined
+): { buttonId: string; displayText: string | null } | null {
+  const content = unwrapMessageContent(message);
+  if (!content) return null;
+
+  const nativeFlow = content.interactiveResponseMessage?.nativeFlowResponseMessage;
+  if (nativeFlow?.paramsJson) {
+    try {
+      const parsed = JSON.parse(nativeFlow.paramsJson) as {
+        id?: unknown;
+        display_text?: unknown;
+      };
+      if (typeof parsed?.id === 'string' && parsed.id.trim().length > 0) {
+        const displayText =
+          typeof parsed.display_text === 'string' && parsed.display_text.trim().length > 0
+            ? parsed.display_text.trim()
+            : content.interactiveResponseMessage?.body?.text?.trim() || null;
+        return { buttonId: parsed.id.trim(), displayText };
+      }
+    } catch {
+      // Ignore malformed nativeFlowResponseMessage.paramsJson
+    }
+  }
+
+  const btnResp = content.buttonsResponseMessage;
+  if (btnResp?.selectedButtonId && btnResp.selectedButtonId.trim().length > 0) {
+    return {
+      buttonId: btnResp.selectedButtonId.trim(),
+      displayText: btnResp.selectedDisplayText?.trim() || null,
+    };
+  }
+
+  const tplResp = content.templateButtonReplyMessage;
+  if (tplResp?.selectedId && tplResp.selectedId.trim().length > 0) {
+    return {
+      buttonId: tplResp.selectedId.trim(),
+      displayText: tplResp.selectedDisplayText?.trim() || null,
+    };
+  }
+
+  return null;
+}
+
 function extractTextAndContext(content: proto.IMessage | null): {
   messageType: MessageType;
   bodyText: string | null;
+  buttonId: string | null;
   contextInfo: proto.IContextInfo | null;
   reactionEmoji: string | null;
   targetWaMessageId: string | null;
@@ -96,6 +142,7 @@ function extractTextAndContext(content: proto.IMessage | null): {
     return {
       messageType: 'unknown',
       bodyText: null,
+      buttonId: null,
       contextInfo: null,
       reactionEmoji: null,
       targetWaMessageId: null,
@@ -109,6 +156,7 @@ function extractTextAndContext(content: proto.IMessage | null): {
     return {
       messageType: 'reaction',
       bodyText: null,
+      buttonId: null,
       contextInfo: null,
       reactionEmoji: content.reactionMessage.text ?? null,
       targetWaMessageId: content.reactionMessage.key?.id ?? null,
@@ -122,6 +170,7 @@ function extractTextAndContext(content: proto.IMessage | null): {
     return {
       messageType: 'text',
       bodyText: content.conversation,
+      buttonId: null,
       contextInfo: null,
       reactionEmoji: null,
       targetWaMessageId: null,
@@ -135,6 +184,7 @@ function extractTextAndContext(content: proto.IMessage | null): {
     return {
       messageType: 'text',
       bodyText: content.extendedTextMessage.text ?? null,
+      buttonId: null,
       contextInfo: content.extendedTextMessage.contextInfo ?? null,
       reactionEmoji: null,
       targetWaMessageId: null,
@@ -148,6 +198,7 @@ function extractTextAndContext(content: proto.IMessage | null): {
     return {
       messageType: 'image',
       bodyText: content.imageMessage.caption ?? null,
+      buttonId: null,
       contextInfo: content.imageMessage.contextInfo ?? null,
       reactionEmoji: null,
       targetWaMessageId: null,
@@ -163,6 +214,7 @@ function extractTextAndContext(content: proto.IMessage | null): {
     return {
       messageType: 'video',
       bodyText: content.videoMessage.caption ?? null,
+      buttonId: null,
       contextInfo: content.videoMessage.contextInfo ?? null,
       reactionEmoji: null,
       targetWaMessageId: null,
@@ -181,6 +233,7 @@ function extractTextAndContext(content: proto.IMessage | null): {
         content.documentMessage.caption ??
         content.documentMessage.fileName ??
         null,
+      buttonId: null,
       contextInfo: content.documentMessage.contextInfo ?? null,
       reactionEmoji: null,
       targetWaMessageId: null,
@@ -196,6 +249,7 @@ function extractTextAndContext(content: proto.IMessage | null): {
     return {
       messageType: 'audio',
       bodyText: null,
+      buttonId: null,
       contextInfo: content.audioMessage.contextInfo ?? null,
       reactionEmoji: null,
       targetWaMessageId: null,
@@ -207,14 +261,55 @@ function extractTextAndContext(content: proto.IMessage | null): {
     };
   }
 
-  if (content.buttonsResponseMessage) {
+  if (content.interactiveResponseMessage) {
+    const tap = extractButtonTap(content);
     return {
       messageType: 'text',
       bodyText:
+        tap?.displayText ??
+        content.interactiveResponseMessage.body?.text ??
+        tap?.buttonId ??
+        null,
+      buttonId: tap?.buttonId ?? null,
+      contextInfo: content.interactiveResponseMessage.contextInfo ?? null,
+      reactionEmoji: null,
+      targetWaMessageId: null,
+      mediaSeconds: null,
+      mediaMimeType: null,
+      mediaFileLength: null,
+    };
+  }
+
+  if (content.buttonsResponseMessage) {
+    const tap = extractButtonTap(content);
+    return {
+      messageType: 'text',
+      bodyText:
+        tap?.displayText ??
         content.buttonsResponseMessage.selectedDisplayText ??
         content.buttonsResponseMessage.selectedButtonId ??
         null,
+      buttonId: tap?.buttonId ?? content.buttonsResponseMessage.selectedButtonId ?? null,
       contextInfo: content.buttonsResponseMessage.contextInfo ?? null,
+      reactionEmoji: null,
+      targetWaMessageId: null,
+      mediaSeconds: null,
+      mediaMimeType: null,
+      mediaFileLength: null,
+    };
+  }
+
+  if (content.templateButtonReplyMessage) {
+    const tap = extractButtonTap(content);
+    return {
+      messageType: 'text',
+      bodyText:
+        tap?.displayText ??
+        content.templateButtonReplyMessage.selectedDisplayText ??
+        content.templateButtonReplyMessage.selectedId ??
+        null,
+      buttonId: tap?.buttonId ?? content.templateButtonReplyMessage.selectedId ?? null,
+      contextInfo: content.templateButtonReplyMessage.contextInfo ?? null,
       reactionEmoji: null,
       targetWaMessageId: null,
       mediaSeconds: null,
@@ -230,6 +325,7 @@ function extractTextAndContext(content: proto.IMessage | null): {
         content.listResponseMessage.title ??
         content.listResponseMessage.singleSelectReply?.selectedRowId ??
         null,
+      buttonId: content.listResponseMessage.singleSelectReply?.selectedRowId ?? null,
       contextInfo: content.listResponseMessage.contextInfo ?? null,
       reactionEmoji: null,
       targetWaMessageId: null,
@@ -242,6 +338,7 @@ function extractTextAndContext(content: proto.IMessage | null): {
   return {
     messageType: 'unknown',
     bodyText: null,
+    buttonId: null,
     contextInfo: null,
     reactionEmoji: null,
     targetWaMessageId: null,
@@ -315,6 +412,7 @@ export async function extractWhatsAppEvent(
   const {
     messageType,
     bodyText,
+    buttonId,
     contextInfo,
     reactionEmoji,
     targetWaMessageId,
@@ -342,6 +440,7 @@ export async function extractWhatsAppEvent(
     fromMe: Boolean(msg.key.fromMe),
     messageType,
     bodyText,
+    buttonId,
     quotedWaMessageId: contextInfo?.stanzaId ?? null,
     quotedText,
     reactionEmoji,

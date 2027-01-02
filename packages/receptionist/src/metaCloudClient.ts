@@ -5,8 +5,24 @@ export interface MetaCloudSendResult {
   error?: string;
 }
 
+export interface MetaInteractiveButton {
+  id: string;
+  title: string;
+}
+
+export interface MetaInteractiveButtonsPayload {
+  bodyText: string;
+  headerText?: string;
+  footerText?: string;
+  buttons: MetaInteractiveButton[];
+}
+
 export interface MetaCloudSender {
   sendTextMessage(toPhoneE164: string, bodyText: string): Promise<MetaCloudSendResult>;
+  sendInteractiveButtons?(
+    toPhoneE164: string,
+    payload: MetaInteractiveButtonsPayload
+  ): Promise<MetaCloudSendResult>;
 }
 
 export interface MetaCloudClientConfig {
@@ -14,6 +30,19 @@ export interface MetaCloudClientConfig {
   accessToken?: string;
   graphApiVersion?: string;
   fetchFn?: typeof fetch;
+}
+
+const META_MAX_INTERACTIVE_BUTTONS = 3;
+const META_MAX_BUTTON_TITLE_CHARS = 20;
+const META_MAX_HEADER_CHARS = 60;
+const META_MAX_FOOTER_CHARS = 60;
+const META_MAX_BODY_CHARS = 1024;
+
+function clampCodePoints(value: string, maxChars: number): string {
+  const trimmed = value.trim();
+  const codePoints = Array.from(trimmed);
+  if (codePoints.length <= maxChars) return trimmed;
+  return codePoints.slice(0, maxChars).join('').trimEnd();
 }
 
 /**
@@ -38,9 +67,9 @@ export class MetaCloudClient implements MetaCloudSender {
     return Boolean(this.phoneNumberId && this.accessToken);
   }
 
-  async sendTextMessage(
+  private async postMessage(
     toPhoneE164: string,
-    bodyText: string
+    messageBody: Record<string, unknown>
   ): Promise<MetaCloudSendResult> {
     if (!this.isConfigured()) {
       return {
@@ -73,11 +102,7 @@ export class MetaCloudClient implements MetaCloudSender {
           messaging_product: 'whatsapp',
           recipient_type: 'individual',
           to: toDigits,
-          type: 'text',
-          text: {
-            preview_url: false,
-            body: bodyText,
-          },
+          ...messageBody,
         }),
       });
 
@@ -105,5 +130,85 @@ export class MetaCloudClient implements MetaCloudSender {
         error: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  async sendTextMessage(
+    toPhoneE164: string,
+    bodyText: string
+  ): Promise<MetaCloudSendResult> {
+    return this.postMessage(toPhoneE164, {
+      type: 'text',
+      text: {
+        preview_url: false,
+        body: bodyText,
+      },
+    });
+  }
+
+  /**
+   * Sends Official Meta Cloud API reply buttons (max 3 buttons, max 20-char titles).
+   */
+  async sendInteractiveButtons(
+    toPhoneE164: string,
+    payload: MetaInteractiveButtonsPayload
+  ): Promise<MetaCloudSendResult> {
+    const validButtons = payload.buttons
+      .map((btn) => ({
+        id: btn.id.trim(),
+        title: clampCodePoints(btn.title, META_MAX_BUTTON_TITLE_CHARS),
+      }))
+      .filter((btn) => btn.id.length > 0 && btn.title.length > 0)
+      .slice(0, META_MAX_INTERACTIVE_BUTTONS);
+
+    if (validButtons.length === 0) {
+      return {
+        ok: false,
+        waMessageId: null,
+        error: 'At least one interactive button is required',
+      };
+    }
+
+    const interactive: {
+      type: 'button';
+      header?: { type: 'text'; text: string };
+      body: { text: string };
+      footer?: { text: string };
+      action: {
+        buttons: Array<{
+          type: 'reply';
+          reply: { id: string; title: string };
+        }>;
+      };
+    } = {
+      type: 'button',
+      body: { text: clampCodePoints(payload.bodyText, META_MAX_BODY_CHARS) },
+      action: {
+        buttons: validButtons.map((btn) => ({
+          type: 'reply',
+          reply: {
+            id: btn.id,
+            title: btn.title,
+          },
+        })),
+      },
+    };
+
+    if (payload.headerText?.trim()) {
+      interactive.header = {
+        type: 'text',
+        text: clampCodePoints(payload.headerText, META_MAX_HEADER_CHARS),
+      };
+    }
+
+    if (payload.footerText?.trim()) {
+      interactive.footer = {
+        text: clampCodePoints(payload.footerText, META_MAX_FOOTER_CHARS),
+      };
+    }
+
+    return this.postMessage(toPhoneE164, {
+      type: 'interactive',
+      interactive,
+    });
   }
 }

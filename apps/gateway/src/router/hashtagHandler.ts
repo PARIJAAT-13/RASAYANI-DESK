@@ -1,4 +1,5 @@
 import {
+  classifyFinancialDirection,
   defaultPlus24hIST,
   formatINR,
   formatIST,
@@ -73,7 +74,17 @@ export async function handleHashtagMessage(
   }
 
   const activeStaff = staff!;
-  const mapping = HASHTAG_MAP[parsed.tag];
+  const baseMapping = HASHTAG_MAP[parsed.tag];
+  const isPaidTag = parsed.tag === 'paid';
+  const paidDirection = isPaidTag
+    ? (parsed.direction ?? classifyFinancialDirection(parsed.description, parsed.tag))
+    : null;
+  const isExpensePaid = paidDirection === 'expense';
+  const mapping = isExpensePaid
+    ? { recordType: 'expense' as RecordType, status: 'paid' as RecordStatus, label: 'Expense (Paid Out)' }
+    : isPaidTag
+      ? { recordType: 'payment' as RecordType, status: 'paid' as RecordStatus, label: 'Collection (Received)' }
+      : baseMapping;
   const dueAt =
     parsed.dueAtIso ??
     (parsed.tag === 'followup' || parsed.tag === 'due'
@@ -88,13 +99,18 @@ export async function handleHashtagMessage(
       amount_inr: parsed.amountInr,
       party_name: parsed.partyName,
       description: parsed.description,
+      category: isExpensePaid ? 'clinic_expense' : isPaidTag ? 'collection' : null,
       due_at: dueAt,
       source_channel: 'hashtag',
       source_chat_jid: event.chatJid,
       source_wa_message_id: event.waMessageId,
       created_by_phone: activeStaff.phone_e164,
       created_by_role: activeStaff.role,
-      metadata: { hashtag: `#${parsed.tag}`, allTags: parsed.allTags },
+      metadata: {
+        hashtag: `#${parsed.tag}`,
+        allTags: parsed.allTags,
+        ...(paidDirection ? { direction: paidDirection } : {}),
+      },
     },
     {
       actorType: 'whatsapp_user',

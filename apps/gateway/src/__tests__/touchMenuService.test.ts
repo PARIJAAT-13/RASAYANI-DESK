@@ -1,6 +1,6 @@
-import crypto from 'node:crypto';
 import pino from 'pino';
 import { describe, expect, it, vi } from 'vitest';
+import type { WAMessage } from '@whiskeysockets/baileys';
 import type { WaTapSession } from '@rasayani/shared/touchMenu';
 import {
   TouchMenuService,
@@ -8,11 +8,8 @@ import {
   type StoredTouchMenu,
   type TouchMenuStore,
 } from '../touch/touchMenuService.js';
-import type { OutboundQueue } from '../whatsapp/outboundQueue.js';
-
-function sha256Buf(text: string): Uint8Array {
-  return crypto.createHash('sha256').update(text, 'utf8').digest();
-}
+import type { InteractiveButtonsPayload } from '../whatsapp/client.js';
+import { extractButtonTap, extractWhatsAppEvent } from '../whatsapp/extractor.js';
 
 function createMemoryStore(
   initialRoutes: Array<{ tag: string; label?: string; bucket?: string }> = []
@@ -26,6 +23,17 @@ function createMemoryStore(
       menus.set(menu.wa_message_id, menu);
     },
     getMenuByMessageId: async (_orgId, id) => menus.get(id) ?? null,
+    getLatestMenuForChat: async (orgId, chatJid, sinceIso) => {
+      const candidates = Array.from(menus.values())
+        .filter(
+          (m) =>
+            m.org_id === orgId &&
+            m.chat_jid === chatJid &&
+            (m.created_at ?? '') >= sinceIso
+        )
+        .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
+      return candidates[0] ?? null;
+    },
     upsertTapSession: async (session) => {
       sessions.set(`${session.org_id}:${session.chat_jid}:${session.sender_jid}`, session);
     },
@@ -48,155 +56,337 @@ function createMemoryStore(
   return { store, menus, sessions, targets };
 }
 
-describe('Update 16 — TouchMenuService', () => {
+describe('Update 17 — Extractor button tap parsing', () => {
+  it('extracts buttonId and displayText from interactiveResponseMessage', async () => {
+    const msg: WAMessage = {
+      key: {
+        remoteJid: '120363000000000000@g.us',
+        participant: '919888877777@s.whatsapp.net',
+        id: 'MSG_NATIVE_1',
+        fromMe: false,
+      },
+      message: {
+        interactiveResponseMessage: {
+          body: { text: '💰 Money & Bills' },
+          nativeFlowResponseMessage: {
+            name: 'quick_reply',
+            paramsJson: JSON.stringify({
+              id: 'btn:cat:money',
+              display_text: '💰 Money & Bills',
+            }),
+            version: 3,
+          },
+        },
+      },
+    };
+
+    expect(extractButtonTap(msg.message)).toEqual({
+      buttonId: 'btn:cat:money',
+      displayText: '💰 Money & Bills',
+    });
+
+    const event = await extractWhatsAppEvent(msg);
+    expect(event?.buttonId).toBe('btn:cat:money');
+    expect(event?.bodyText).toBe('💰 Money & Bills');
+    expect(event?.messageType).toBe('text');
+  });
+
+  it('extracts buttonId from buttonsResponseMessage and templateButtonReplyMessage', async () => {
+    const btnMsg: WAMessage = {
+      key: { remoteJid: '919888877777@s.whatsapp.net', id: 'MSG_BTN_1', fromMe: false },
+      message: {
+        buttonsResponseMessage: {
+          selectedButtonId: 'btn:act:expense',
+          selectedDisplayText: '💸 Log Expense',
+        },
+      },
+    };
+    const btnEvent = await extractWhatsAppEvent(btnMsg);
+    expect(btnEvent?.buttonId).toBe('btn:act:expense');
+    expect(btnEvent?.bodyText).toBe('💸 Log Expense');
+
+    const tplMsg: WAMessage = {
+      key: { remoteJid: '919888877777@s.whatsapp.net', id: 'MSG_TPL_1', fromMe: false },
+      message: {
+        ephemeralMessage: {
+          message: {
+            templateButtonReplyMessage: {
+              selectedId: 'btn:draft:DF-1012:vendor',
+              selectedDisplayText: '🚚 #vendor',
+            },
+          },
+        },
+      },
+    };
+    const tplEvent = await extractWhatsAppEvent(tplMsg);
+    expect(tplEvent?.buttonId).toBe('btn:draft:DF-1012:vendor');
+    expect(tplEvent?.bodyText).toBe('🚚 #vendor');
+  });
+
+  it('returns null safely on malformed nativeFlowResponseMessage JSON', () => {
+    expect(
+      extractButtonTap({
+        interactiveResponseMessage: {
+          nativeFlowResponseMessage: {
+            name: 'quick_reply',
+            paramsJson: '{broken-json',
+          },
+        },
+      })
+    ).toBeNull();
+  });
+});
+
+describe('Update 17 — TouchMenuService cascading buttons engine', () => {
   const logger = pino({ level: 'silent' });
   const orgId = 'org_rasayani_hyd';
   const chatJid = '120363000000000000@g.us';
 
-  it('routes instant main-menu poll vote (/next) directly without creating a tap session', async () => {
-    const { store, sessions } = createMemoryStore();
-    const sentTexts: string[] = [];
-    const onInstantCommand = vi.fn(async () => undefined);
+  it('branches Level 1 → Level 2 contextual sub-menus (only related buttons)', async () => {
+    const { store, menus } = createMemoryStore([
+      { tag: '#vendor', label: 'Vendor Payments', bucket: 'vendor_payment' },
+      { tag: '#courier', label: 'Courier Bills', bucket: 'expense' },
+      { tag: '#lab', label: 'Lab Bills', bucket: 'expense' },
+      { tag: '#utilities', label: 'Utilities', bucket: 'expense' },
+    ]);
+    const sentCards: InteractiveButtonsPayload[] = [];
+    let msgCounter = 0;
 
     const svc = new TouchMenuService({
       orgId,
       store,
-      outboundQueue: {
-        enqueue: (task: { text: string }) => {
-          sentTexts.push(task.text);
-        },
-      } as unknown as OutboundQueue,
       botReplyPrefix: '[RD]',
       logger,
-      sendPollFn: async () => ({
-        messageId: 'POLL_MAIN_1',
-        messageSecretB64: Buffer.alloc(32, 7).toString('base64'),
-      }),
-      onInstantCommand,
-      decryptPollVoteFn: () => ({
-        selectedOptions: [sha256Buf('📢 Call Next Patient')],
-      }),
-    });
-
-    await svc.sendMainTouchMenu(chatJid);
-
-    const handled = await svc.handlePollVote({
-      pollMsgId: 'POLL_MAIN_1',
-      chatJid,
-      pollCreatorJid: '919701137948:12@s.whatsapp.net',
-      voterJid: '919000011111:4@s.whatsapp.net',
-      voterPhone: '919000011111',
-      encPayload: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]),
-      encIv: new Uint8Array(12),
-    });
-
-    expect(handled).toBe(true);
-    expect(onInstantCommand).toHaveBeenCalledWith({
-      chatJid,
-      senderJid: '919000011111@s.whatsapp.net',
-      senderPhone: '919000011111',
-      actionKey: 'cmd:/next',
-    });
-    expect(sessions.size).toBe(0);
-
-    // Duplicate poll-vote event MUST be ignored (no double execution)
-    const dup = await svc.handlePollVote({
-      pollMsgId: 'POLL_MAIN_1',
-      chatJid,
-      pollCreatorJid: '919701137948@s.whatsapp.net',
-      voterJid: '919000011111@s.whatsapp.net',
-      voterPhone: '919000011111',
-      encPayload: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]),
-      encIv: new Uint8Array(12),
-    });
-    expect(dup).toBe(true);
-    expect(onInstantCommand).toHaveBeenCalledTimes(1);
-  });
-
-  it('creates 5-min stateful tap session when input-requiring option is tapped and supports LID voter JIDs', async () => {
-    const nowMs = Date.parse('2027-01-02T14:00:00.000Z');
-    const { store } = createMemoryStore();
-    const sentTexts: string[] = [];
-
-    const svc = new TouchMenuService({
-      orgId,
-      store,
-      outboundQueue: {
-        enqueue: (task: { text: string }) => sentTexts.push(task.text),
-      } as unknown as OutboundQueue,
-      botReplyPrefix: '[RD]',
-      logger,
-      nowFn: () => nowMs,
-      sendPollFn: async () => ({
-        messageId: 'POLL_MAIN_2',
-        messageSecretB64: Buffer.alloc(32, 9).toString('base64'),
-      }),
-      decryptPollVoteFn: (_vote, ctx) => {
-        if (ctx.voterJid !== '123456789@lid') {
-          throw new Error('bad MAC for non-LID');
-        }
-        return { selectedOptions: [sha256Buf('💸 Log Expense')] };
+      sendButtonsFn: async (_chat, payload) => {
+        sentCards.push(payload);
+        msgCounter += 1;
+        return { messageId: `BTN_MSG_${msgCounter}`, usedFallback: false };
       },
     });
 
-    await svc.sendMainTouchMenu(chatJid);
-    const handled = await svc.handlePollVote({
-      pollMsgId: 'POLL_MAIN_2',
+    await svc.sendMainButtonMenu(chatJid);
+    expect(sentCards[0].buttons.map((b) => b.id)).toEqual([
+      'btn:cat:queue',
+      'btn:cat:money',
+      'btn:cat:notes',
+      'btn:cat:calls',
+    ]);
+    expect(menus.get('BTN_MSG_1')?.menu_type).toBe('main_menu');
+    expect(menus.get('BTN_MSG_1')?.message_secret_b64).toBe('');
+
+    // Tap Money & Bills → ONLY money buttons + Main Menu
+    await svc.handleButtonTap({
       chatJid,
-      pollCreatorJid: '919701137948@s.whatsapp.net',
-      voterJid: '123456789:3@lid',
-      voterPhone: null,
-      encPayload: new Uint8Array([9, 8, 7, 6, 5, 4, 3, 2]),
-      encIv: new Uint8Array(12),
+      senderJid: '919000011111:2@s.whatsapp.net',
+      senderPhone: '919000011111',
+      buttonIdOrChoice: 'btn:cat:money',
+      waMessageId: 'TAP_1',
+    });
+    expect(sentCards[1].buttons.map((b) => b.id)).toEqual([
+      'btn:act:expense',
+      'btn:act:income',
+      'btn:act:therapy',
+      'btn:nav:home',
+    ]);
+    expect(menus.get('BTN_MSG_2')?.menu_type).toBe('token_actions');
+
+    // Tap My Hashtags → loads live hashtag_routes dynamically with pagination
+    await svc.handleButtonTap({
+      chatJid,
+      senderJid: '919000011111@s.whatsapp.net',
+      senderPhone: '919000011111',
+      buttonIdOrChoice: 'btn:cat:tags',
+      waMessageId: 'TAP_2',
+    });
+    expect(sentCards[2].buttons.some((b) => b.id === 'btn:act:tag:vendor')).toBe(true);
+    expect(sentCards[2].buttons.some((b) => b.id === 'btn:cat:tags:1')).toBe(true);
+    expect(sentCards[2].buttons.some((b) => b.id === 'btn:act:tag_add')).toBe(true);
+    expect(menus.get('BTN_MSG_3')?.menu_type).toBe('hashtag_picker');
+  });
+
+  it('handles Level 2 → Level 3 input prompt (Cancel & Back only) and cancel flow', async () => {
+    const nowMs = Date.parse('2027-01-02T14:00:00.000Z');
+    const { store } = createMemoryStore();
+    const sentCards: InteractiveButtonsPayload[] = [];
+    let seq = 0;
+
+    const svc = new TouchMenuService({
+      orgId,
+      store,
+      botReplyPrefix: '[RD]',
+      logger,
+      nowFn: () => nowMs,
+      sendButtonsFn: async (_chat, payload) => {
+        sentCards.push(payload);
+        seq += 1;
+        return { messageId: `PROMPT_${seq}`, usedFallback: false };
+      },
     });
 
-    expect(handled).toBe(true);
-    expect(sentTexts[0]).toContain('#expense selected');
+    await svc.sendSubMenu(chatJid, 'btn:cat:money');
+    await svc.handleButtonTap({
+      chatJid,
+      senderJid: '123456789:3@lid',
+      senderPhone: null,
+      buttonIdOrChoice: 'btn:act:expense',
+      waMessageId: 'TAP_EXP',
+    });
+
+    const promptCard = sentCards[1];
+    expect(promptCard.buttons).toEqual([
+      { id: 'btn:act:cancel', label: '❌ Cancel' },
+      { id: 'btn:cat:money', label: '⬅️ Back' },
+    ]);
 
     const active = await svc.getActiveTapSession(chatJid, '123456789@lid');
     expect(active?.action_key).toBe('hashtag:#expense');
     expect(active?.expires_at).toBe(new Date(nowMs + 5 * 60_000).toISOString());
 
-    await svc.consumeTapSession(chatJid, '123456789@lid');
+    // Tap Cancel → deletes tap session and offers Main Menu button
+    await svc.handleButtonTap({
+      chatJid,
+      senderJid: '123456789@lid',
+      senderPhone: null,
+      buttonIdOrChoice: 'btn:act:cancel',
+      waMessageId: 'TAP_CANCEL',
+    });
     expect(await svc.getActiveTapSession(chatJid, '123456789@lid')).toBeNull();
+    expect(sentCards[2].body).toContain('Cancelled.');
+    expect(sentCards[2].buttons).toEqual([
+      { id: 'btn:nav:home', label: '🏠 Main Menu' },
+    ]);
   });
 
-  it('files rough draft on 1-tap hashtag picker poll vote and supports emoji quick-actions', async () => {
+  it('invokes instant commands with contextual post-action buttons and dedupes duplicate taps', async () => {
+    const { store, sessions } = createMemoryStore();
+    const sentCards: InteractiveButtonsPayload[] = [];
+    const onInstantCommand = vi.fn(async () => undefined);
+    let seq = 0;
+
+    const svc = new TouchMenuService({
+      orgId,
+      store,
+      botReplyPrefix: '[RD]',
+      logger,
+      sendButtonsFn: async (_chat, payload) => {
+        sentCards.push(payload);
+        seq += 1;
+        return { messageId: `INST_${seq}`, usedFallback: false };
+      },
+      onInstantCommand,
+    });
+
+    await svc.sendSubMenu(chatJid, 'btn:cat:queue');
+    await svc.handleButtonTap({
+      chatJid,
+      senderJid: '919000011111:4@s.whatsapp.net',
+      senderPhone: '919000011111',
+      buttonIdOrChoice: 'btn:act:next',
+      waMessageId: 'TAP_NEXT_1',
+    });
+
+    expect(onInstantCommand).toHaveBeenCalledTimes(1);
+    expect(onInstantCommand).toHaveBeenCalledWith({
+      chatJid,
+      senderJid: '919000011111@s.whatsapp.net',
+      senderPhone: '919000011111',
+      actionKey: 'btn:act:next',
+    });
+    expect(sessions.size).toBe(0);
+    expect(sentCards[1].buttons.length).toBeGreaterThan(0);
+
+    // Duplicate tap with same waMessageId MUST be skipped
+    const dup = await svc.handleButtonTap({
+      chatJid,
+      senderJid: '919000011111@s.whatsapp.net',
+      senderPhone: '919000011111',
+      buttonIdOrChoice: 'btn:act:next',
+      waMessageId: 'TAP_NEXT_1',
+    });
+    expect(dup).toBe(true);
+    expect(onInstantCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports numeric 1-4 fallback replies within 5 minutes and respects expiry', async () => {
+    let nowMs = Date.parse('2027-01-02T14:00:00.000Z');
+    const { store } = createMemoryStore();
+    const sentCards: InteractiveButtonsPayload[] = [];
+    let seq = 0;
+
+    const svc = new TouchMenuService({
+      orgId,
+      store,
+      botReplyPrefix: '[RD]',
+      logger,
+      nowFn: () => nowMs,
+      sendButtonsFn: async (_chat, payload) => {
+        sentCards.push(payload);
+        seq += 1;
+        return { messageId: `NUM_${seq}`, usedFallback: false };
+      },
+    });
+
+    await svc.sendMainButtonMenu(chatJid);
+    // Reply "2" → Money & Bills sub-menu
+    const handled = await svc.handleButtonTap({
+      chatJid,
+      senderJid: '919000011111@s.whatsapp.net',
+      senderPhone: '919000011111',
+      buttonIdOrChoice: '2',
+      waMessageId: 'NUM_REPLY_1',
+    });
+    expect(handled).toBe(true);
+    expect(sentCards[1].title).toBe('💰 Money & Bills');
+
+    // After 6 minutes, getLatestMenuForChat returns null
+    nowMs += 6 * 60_000;
+    expect(await svc.getLatestMenuForChat(chatJid)).toBeNull();
+  });
+
+  it('sends top-3 rough draft hashtag buttons + dismiss, supports 1-tap filing, dismissal & emoji actions', async () => {
     const { store } = createMemoryStore([
       { tag: '#vendor', label: 'Vendor Payments', bucket: 'vendor_payment' },
       { tag: '#expense', label: 'Expenses', bucket: 'expense' },
+      { tag: '#income', label: 'Income', bucket: 'income' },
+      { tag: '#notes', label: 'Notes', bucket: 'notes' },
     ]);
+    const sentCards: InteractiveButtonsPayload[] = [];
     const onHashtagPicked = vi.fn(async () => undefined);
     const onEmojiAction = vi.fn(async () => true);
 
     const svc = new TouchMenuService({
       orgId,
       store,
-      outboundQueue: { enqueue: () => undefined } as unknown as OutboundQueue,
       botReplyPrefix: '[RD]',
       logger,
-      sendPollFn: async () => ({
-        messageId: 'POLL_DRAFT_1',
-        messageSecretB64: Buffer.alloc(32, 3).toString('base64'),
-      }),
+      sendButtonsFn: async (_chat, payload) => {
+        sentCards.push(payload);
+        return { messageId: 'DRAFT_BTN_1', usedFallback: false };
+      },
       onHashtagPicked,
       onEmojiAction,
-      decryptPollVoteFn: () => ({
-        selectedOptions: [sha256Buf('🚚 #vendor (Vendor Payments)')],
-      }),
     });
 
-    await svc.sendHashtagPickerPoll(chatJid, 'DF-1012', 'Paid 2500 to herbs supplier');
-    await svc.handlePollVote({
-      pollMsgId: 'POLL_DRAFT_1',
+    await svc.sendDraftHashtagButtons(
       chatJid,
-      pollCreatorJid: '919701137948@s.whatsapp.net',
-      voterJid: '919888877777@s.whatsapp.net',
-      voterPhone: '919888877777',
-      encPayload: new Uint8Array([4, 4, 4, 4, 4, 4, 4, 4]),
-      encIv: new Uint8Array(12),
-    });
+      'DF-1012',
+      'Paid 2500 to herbs supplier',
+      ['#vendor']
+    );
+    expect(sentCards[0].buttons.map((b) => b.id)).toEqual([
+      'btn:draft:DF-1012:vendor',
+      'btn:draft:DF-1012:expense',
+      'btn:draft:DF-1012:income',
+      'btn:draft:DF-1012:dismiss',
+    ]);
 
+    await svc.handleButtonTap({
+      chatJid,
+      senderJid: '919888877777@s.whatsapp.net',
+      senderPhone: '919888877777',
+      buttonIdOrChoice: 'btn:draft:DF-1012:vendor',
+      waMessageId: 'TAP_DRAFT_1',
+    });
     expect(onHashtagPicked).toHaveBeenCalledWith({
       chatJid,
       senderJid: '919888877777@s.whatsapp.net',
@@ -207,7 +397,23 @@ describe('Update 16 — TouchMenuService', () => {
       dismiss: false,
     });
 
-    // Emoji quick-action against wa_action_targets
+    await svc.handleButtonTap({
+      chatJid,
+      senderJid: '919888877777@s.whatsapp.net',
+      senderPhone: '919888877777',
+      buttonIdOrChoice: 'btn:draft:DF-1012:dismiss',
+      waMessageId: 'TAP_DRAFT_2',
+    });
+    expect(onHashtagPicked).toHaveBeenCalledWith({
+      chatJid,
+      senderJid: '919888877777@s.whatsapp.net',
+      senderPhone: '919888877777',
+      draftRef: 'DF-1012',
+      actionKey: 'draft:dismiss',
+      hashtag: null,
+      dismiss: true,
+    });
+
     await svc.recordActionTarget('WA_REM_MSG_1', chatJid, 'reminder', 'rem-uuid-1');
     const reacted = await svc.handleEmojiActionReaction({
       chatJid,
@@ -227,5 +433,29 @@ describe('Update 16 — TouchMenuService', () => {
       action: 'snooze_reminder_15m',
       waMessageId: 'WA_REM_MSG_1',
     });
+  });
+
+  it('sends post-action contextual buttons for token creation', async () => {
+    const { store } = createMemoryStore();
+    const sentCards: InteractiveButtonsPayload[] = [];
+
+    const svc = new TouchMenuService({
+      orgId,
+      store,
+      botReplyPrefix: '[RD]',
+      logger,
+      sendButtonsFn: async (_chat, payload) => {
+        sentCards.push(payload);
+        return { messageId: 'POST_1', usedFallback: false };
+      },
+    });
+
+    await svc.sendPostActionMenu(chatJid, 'cmd:/token', '✅ Token #12 created.');
+    expect(sentCards[0].body).toBe('✅ Token #12 created.');
+    expect(sentCards[0].buttons.map((b) => b.id)).toEqual([
+      'btn:act:next',
+      'btn:act:token',
+      'btn:nav:home',
+    ]);
   });
 });

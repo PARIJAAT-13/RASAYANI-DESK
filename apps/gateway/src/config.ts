@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import path from 'node:path';
+import { parseCsvJids } from './whatsapp/privacyAllowlist.js';
 
 // Load root .env if running from apps/gateway or monorepo root
 dotenv.config({ path: path.resolve(process.cwd(), '.env') });
@@ -20,6 +21,8 @@ export interface GatewayConfig {
   adminAlertWebhookUrl: string | null;
   geminiApiKey: string | null;
   geminiModel: string;
+  allowedGroupJids?: string[];
+  allowPersonalDms?: boolean;
 }
 
 function requireEnv(name: string, env: NodeJS.ProcessEnv): string {
@@ -69,5 +72,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     adminAlertWebhookUrl: env.ADMIN_ALERT_WEBHOOK_URL?.trim() || null,
     geminiApiKey: env.GEMINI_API_KEY?.trim() || null,
     geminiModel: env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash',
+    allowedGroupJids: parseCsvJids(env.WHATSAPP_ALLOWED_GROUP_JIDS),
+    allowPersonalDms: ['true', '1', 'yes'].includes(
+      (env.ALLOW_PERSONAL_DMS ?? '').trim().toLowerCase()
+    ),
   };
 }
