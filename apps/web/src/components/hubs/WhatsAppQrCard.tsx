@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import type {
   GatewayControlCommand,
@@ -42,41 +42,66 @@ export default function WhatsAppQrCard() {
   const [loading, setLoading] = useState(true);
   const [sendingAction, setSendingAction] = useState<GatewayControlCommand | null>(null);
   const [confirmSwitchOpen, setConfirmSwitchOpen] = useState(false);
+  const hasLoadedRef = useRef(false);
+  const inFlightRef = useRef(false);
 
   const loadQrStatus = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    const showSpinner = !silent && !hasLoadedRef.current;
+    if (showSpinner) setLoading(true);
     try {
       const res = await fetch('/api/gateway/whatsapp-qr', { cache: 'no-store' });
       if (!res.ok) return;
       const json = (await res.json()) as WhatsAppQrResponse;
+      hasLoadedRef.current = true;
       setStatus(json);
     } finally {
-      if (!silent) setLoading(false);
+      inFlightRef.current = false;
+      if (showSpinner) setLoading(false);
     }
   }, []);
 
+  // Check once on initial mount
   useEffect(() => {
     void loadQrStatus(false);
   }, [loadQrStatus]);
 
-  // Instant live updates whenever gateway_heartbeats bumps gateway_ver
+  // Instant silent update ONLY when gateway_heartbeats bumps gateway_ver
   useEffect(() => {
     return subscribe(['gateway'], () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void loadQrStatus(true);
     });
   }, [subscribe, loadQrStatus]);
 
-  // Fast 2.5s poll while awaiting QR scan or waiting for command acknowledgment
+  // Smart visibility-aware polling:
+  // - 3s ONLY while actively pairing (awaiting_qr / connecting / pending command)
+  // - 30s calm check when connected / offline / logged_out (never fast-polls connected!)
+  // - Completely paused when document.hidden === true
   useEffect(() => {
-    const needsFastPoll =
+    const isActivelyPairing =
       status?.state === 'awaiting_qr' ||
       status?.state === 'connecting' ||
       Boolean(status?.pendingCommand);
-    if (!needsFastPoll) return;
+    const intervalMs = isActivelyPairing ? 3000 : 30_000;
+
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void loadQrStatus(true);
-    }, 2500);
-    return () => clearInterval(timer);
+    }, intervalMs);
+
+    const onVisibility = () => {
+      if (!document.hidden && isActivelyPairing) {
+        void loadQrStatus(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [status?.state, status?.pendingCommand, loadQrStatus]);
 
   // Client-side SVG QR rendering (100% Cloudflare Workers safe)

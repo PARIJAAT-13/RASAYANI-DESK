@@ -33,6 +33,8 @@ interface LiveSyncContextValue {
   lastEventSummary: string | null;
   subscribe: (domains: SyncDomain[], callback: () => void) => () => void;
   triggerImmediatePulse: () => void;
+  setBaseIntervalMs: (ms: number) => void;
+  setActiveDomains: (domains: SyncDomain[]) => void;
 }
 
 const LiveSyncContext = createContext<LiveSyncContextValue | null>(null);
@@ -53,11 +55,21 @@ export function LiveSyncProvider({
   const prevVersionsRef = useRef<SyncVersionMap | null>(null);
   const subscribersRef = useRef<Set<SubscriberEntry>>(new Set());
   const activeDomainsRef = useRef<Set<SyncDomain>>(new Set(activeDomains ?? []));
+  const baseIntervalMsRef = useRef(1500);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const failuresRef = useRef(0);
   const lastToastAtRef = useRef(0);
   const mountedRef = useRef(true);
+
+  const setActiveDomains = useCallback((domains: SyncDomain[]) => {
+    activeDomainsRef.current = new Set(domains);
+  }, []);
+
+  const setBaseIntervalMs = useCallback((ms: number) => {
+    const safeMs = Math.max(1500, Math.floor(ms));
+    baseIntervalMsRef.current = safeMs;
+  }, []);
 
   useEffect(() => {
     activeDomainsRef.current = new Set(activeDomains ?? []);
@@ -164,11 +176,13 @@ export function LiveSyncProvider({
       if (!mountedRef.current) return;
       const isVisible =
         typeof document === 'undefined' || document.visibilityState === 'visible';
-      const delay = computeSyncPollDelayMs(failuresRef.current, isVisible);
-      if (delay === null) {
+      const rawDelay = computeSyncPollDelayMs(failuresRef.current, isVisible);
+      if (rawDelay === null) {
         setStatus('paused');
         return;
       }
+      const delay =
+        failuresRef.current <= 0 ? Math.max(rawDelay, baseIntervalMsRef.current) : rawDelay;
       timerRef.current = setTimeout(() => {
         void runPulse();
       }, delay);
@@ -232,6 +246,8 @@ export function LiveSyncProvider({
         lastEventSummary,
         subscribe,
         triggerImmediatePulse,
+        setBaseIntervalMs,
+        setActiveDomains,
       }}
     >
       {children}
@@ -246,6 +262,8 @@ const NOOP_CTX: LiveSyncContextValue = {
   lastEventSummary: null,
   subscribe: () => () => undefined,
   triggerImmediatePulse: () => undefined,
+  setBaseIntervalMs: () => undefined,
+  setActiveDomains: () => undefined,
 };
 
 export function useLiveSync(): LiveSyncContextValue {

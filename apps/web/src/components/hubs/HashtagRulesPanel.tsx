@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatINR, formatIST } from '@rasayani/shared/parser';
 import type {
   DeskCategoryLog,
@@ -81,15 +81,20 @@ export default function HashtagRulesPanel() {
     }
   }, [pushToast]);
 
+  const loadAllRef = useRef(loadAll);
+  loadAllRef.current = loadAll;
+
   useEffect(() => {
     void loadAll(false);
-  }, [loadAll]);
+    // Only fetch once on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     return subscribe(['desk_logs'], () => {
-      void loadAll(true);
+      void loadAllRef.current(true);
     });
-  }, [subscribe, loadAll]);
+  }, [subscribe]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();

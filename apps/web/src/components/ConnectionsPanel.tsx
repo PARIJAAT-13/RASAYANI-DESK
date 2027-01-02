@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { MaskedIntegrationField } from '@rasayani/shared/integrations';
 import {
   CheckCircle2,
@@ -115,6 +115,11 @@ export default function ConnectionsPanel({
     Record<string, { ok: boolean; message: string }>
   >({});
 
+  // Keep parent callback & pin in refs so mount/load effects never loop on re-renders
+  const onConnectedCountChangeRef = useRef(onConnectedCountChange);
+  onConnectedCountChangeRef.current = onConnectedCountChange;
+  const didInitialLoadRef = useRef(false);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       setWebhookUrl(`${window.location.origin}/api/whatsapp/cloud`);
@@ -134,13 +139,12 @@ export default function ConnectionsPanel({
     return headers;
   }, [adminPin]);
 
-  const hydrateFromPayload = useCallback(
-    (payload: IntegrationsPayload) => {
-      setData(payload);
-      onConnectedCountChange?.(
-        payload.systemHealth.connectedCount,
-        payload.systemHealth.totalCount
-      );
+  const hydrateFromPayload = useCallback((payload: IntegrationsPayload) => {
+    setData(payload);
+    onConnectedCountChangeRef.current?.(
+      payload.systemHealth.connectedCount,
+      payload.systemHealth.totalCount
+    );
 
       // Only pre-populate NON-secret fields and group JIDs; secret inputs always stay blank!
       const nextMeta: Record<string, string> = {};
@@ -167,9 +171,7 @@ export default function ConnectionsPanel({
         admin_alert_jid: payload.staff_groups.admin_alert_jid ?? '',
         assistant_jid: payload.staff_groups.assistant_jid ?? '',
       });
-    },
-    [onConnectedCountChange]
-  );
+  }, []);
 
   const loadIntegrations = useCallback(async () => {
     setLoading(true);
@@ -198,6 +200,8 @@ export default function ConnectionsPanel({
   }, [authHeaders, hydrateFromPayload]);
 
   useEffect(() => {
+    if (didInitialLoadRef.current) return;
+    didInitialLoadRef.current = true;
     void loadIntegrations();
   }, [loadIntegrations]);
 

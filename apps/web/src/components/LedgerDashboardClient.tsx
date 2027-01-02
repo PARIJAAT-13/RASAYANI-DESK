@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { SelfCheckSeverity } from '@rasayani/shared/uxHelpers';
 import type {
   AIReviewQueueItem,
@@ -75,9 +75,39 @@ function DashboardInner({
   initialWebhookDeliveries,
 }: Props) {
   const { pushToast } = useToast();
-  const { subscribe, triggerImmediatePulse } = useLiveSync();
+  const {
+    subscribe,
+    triggerImmediatePulse,
+    setBaseIntervalMs,
+    setActiveDomains,
+  } = useLiveSync();
 
   const [activeSection, setActiveSection] = useState<RailSection>('today');
+
+  // Calm 5s pulse on Setup/Settings; snappy 1.5s pulse on active clinic ops tabs
+  useEffect(() => {
+    setBaseIntervalMs(activeSection === 'settings' ? 5000 : 1500);
+    setActiveDomains(getActiveDomainsForSection(activeSection));
+  }, [activeSection, setBaseIntervalMs, setActiveDomains]);
+
+  const handleConnectedCountChange = useCallback(
+    (connected: number, total: number) => {
+      setConnectionsCount((prev) =>
+        prev && prev.connected === connected && prev.total === total
+          ? prev
+          : { connected, total }
+      );
+    },
+    []
+  );
+
+  const handleHealthStatusChange = useCallback(
+    (status: SelfCheckSeverity, headline: string) => {
+      setHealthStatus((prev) => (prev === status ? prev : status));
+      setHealthHeadline((prev) => (prev === headline ? prev : headline));
+    },
+    []
+  );
   const [patientsSubTab, setPatientsSubTab] = useState<PatientsSubTab>('queue');
   const [scheduleSubTab, setScheduleSubTab] = useState<ScheduleSubTab>('calendar');
   const [billingSubTab, setBillingSubTab] = useState<BillingSubTab>('approvals');
@@ -742,13 +772,8 @@ function DashboardInner({
           modules={modules}
           togglingModule={togglingModule}
           onToggleModule={handleToggleModule}
-          onConnectedCountChange={(connected, total) =>
-            setConnectionsCount({ connected, total })
-          }
-          onHealthStatusChange={(status, headline) => {
-            setHealthStatus(status);
-            setHealthHeadline(headline);
-          }}
+          onConnectedCountChange={handleConnectedCountChange}
+          onHealthStatusChange={handleHealthStatusChange}
           dlqIssueCount={dlqIssueCount}
           lowStockCount={lowStockCount}
           reviewQueueCount={reviewQueue.length}

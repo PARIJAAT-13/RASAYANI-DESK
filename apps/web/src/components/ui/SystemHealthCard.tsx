@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { SelfCheckItem, SelfCheckSeverity } from '@rasayani/shared/uxHelpers';
 import {
   AlertTriangle,
@@ -46,6 +46,10 @@ export default function SystemHealthCard({
   const [checking, setChecking] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
+  const didInitialRunRef = useRef(false);
+
   const runCheck = useCallback(async () => {
     setChecking(true);
     setErrorMsg(null);
@@ -57,16 +61,18 @@ export default function SystemHealthCard({
         return;
       }
       setResult(json);
-      onStatusChange?.(json.overallStatus, json.headline);
+      onStatusChangeRef.current?.(json.overallStatus, json.headline);
     } catch (err) {
       setErrorMsg(logAndFormatError('self-check', err));
     } finally {
       setChecking(false);
     }
-  }, [onStatusChange]);
+  }, []);
 
   useEffect(() => {
-    if (autoRun) void runCheck();
+    if (!autoRun || didInitialRunRef.current) return;
+    didInitialRunRef.current = true;
+    void runCheck();
   }, [autoRun, runCheck]);
 
   const missingFeatures = (result?.features ?? []).filter((f) => !f.ready);
