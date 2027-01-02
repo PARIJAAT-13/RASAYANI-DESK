@@ -55,7 +55,9 @@ export function LiveSyncProvider({
   const prevVersionsRef = useRef<SyncVersionMap | null>(null);
   const subscribersRef = useRef<Set<SubscriberEntry>>(new Set());
   const activeDomainsRef = useRef<Set<SyncDomain>>(new Set(activeDomains ?? []));
-  const baseIntervalMsRef = useRef(1500);
+  // Polling Fix #2: 10s active default -> 60s idle after 60s without user interaction -> paused when tab hidden
+  const baseIntervalMsRef = useRef(10_000);
+  const lastActivityRef = useRef(Date.now());
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const failuresRef = useRef(0);
@@ -67,7 +69,7 @@ export function LiveSyncProvider({
   }, []);
 
   const setBaseIntervalMs = useCallback((ms: number) => {
-    const safeMs = Math.max(1500, Math.floor(ms));
+    const safeMs = Math.max(5_000, Math.floor(ms));
     baseIntervalMsRef.current = safeMs;
   }, []);
 
@@ -181,8 +183,10 @@ export function LiveSyncProvider({
         setStatus('paused');
         return;
       }
+      const isIdle = Date.now() - lastActivityRef.current > 60_000;
+      const effectiveBase = isIdle ? 60_000 : baseIntervalMsRef.current;
       const delay =
-        failuresRef.current <= 0 ? Math.max(rawDelay, baseIntervalMsRef.current) : rawDelay;
+        failuresRef.current <= 0 ? effectiveBase : Math.max(rawDelay, effectiveBase);
       timerRef.current = setTimeout(() => {
         void runPulse();
       }, delay);
@@ -209,20 +213,31 @@ export function LiveSyncProvider({
     };
 
     const handleFocus = () => {
+      lastActivityRef.current = Date.now();
       if (document.visibilityState === 'visible') {
         failuresRef.current = 0;
         void runPulse();
       }
     };
 
+    const markActive = () => {
+      lastActivityRef.current = Date.now();
+    };
+
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('focus', handleFocus);
+    window.addEventListener('mousemove', markActive, { passive: true });
+    window.addEventListener('keydown', markActive, { passive: true });
+    window.addEventListener('touchstart', markActive, { passive: true });
     void runPulse();
 
     return () => {
       mountedRef.current = false;
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('mousemove', markActive);
+      window.removeEventListener('keydown', markActive);
+      window.removeEventListener('touchstart', markActive);
       if (timerRef.current) clearTimeout(timerRef.current);
       abortRef.current?.abort();
     };

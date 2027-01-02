@@ -57,7 +57,8 @@ export class GatewayHeartbeatService {
   constructor(private readonly opts: GatewayHeartbeatOptions) {
     this.healthPort = opts.healthPort ?? Number(process.env.GATEWAY_HEALTH_PORT ?? 8080);
     this.intervalMs = opts.intervalMs ?? 30_000;
-    this.controlPollIntervalMs = opts.controlPollIntervalMs ?? 3_000;
+    // Polling Fix #6: Calm 15s remote control poll (was 3s)
+    this.controlPollIntervalMs = opts.controlPollIntervalMs ?? 15_000;
   }
 
   private buildPayload(overrideStatus?: GatewayHeartbeatRecord['status']) {

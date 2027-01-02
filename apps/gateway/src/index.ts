@@ -120,14 +120,52 @@ async function main(): Promise<void> {
     logger: logger.child({ module: 'outboundQueue' }),
     sendFn: async (task) => {
       if (task.audioBuffer) {
-        return waClient.sendVoiceNote(
+        const sentVoiceId = await waClient.sendVoiceNote(
           task.chatJid,
           task.audioBuffer,
           task.audioMimeType ?? 'audio/ogg; codecs=opus',
           task.quotedWaMessageId
         );
+        // Bug #10: Record outbound bot voice note reply in chat history
+        if (task.chatJid) {
+          void repo.insertRawMessage({
+            org_id: task.orgId,
+            wa_message_id: sentVoiceId ?? `bot_voice_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            chat_jid: task.chatJid,
+            sender_jid: 'bot@rasayani.local',
+            sender_phone: null,
+            message_type: 'audio',
+            body_text: task.text || '[Voice Note]',
+            quoted_wa_message_id: task.quotedWaMessageId ?? null,
+            quoted_text: null,
+            reaction_emoji: null,
+            target_wa_message_id: null,
+            raw_payload: { fromMe: true, direction: 'outbound_ai', sender_name: 'Rasayani Bot' },
+            is_group: task.chatJid.endsWith('@g.us'),
+          }).catch(() => undefined);
+        }
+        return sentVoiceId;
       }
-      return waClient.sendText(task.chatJid, task.text, task.quotedWaMessageId);
+      const sentId = await waClient.sendText(task.chatJid, task.text, task.quotedWaMessageId);
+      // Bug #10: Record outbound bot reply so Messages pane shows BOTH sides
+      if (task.chatJid && task.text) {
+        void repo.insertRawMessage({
+          org_id: task.orgId,
+          wa_message_id: sentId ?? `bot_txt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          chat_jid: task.chatJid,
+          sender_jid: 'bot@rasayani.local',
+          sender_phone: null,
+          message_type: 'text',
+          body_text: task.text,
+          quoted_wa_message_id: task.quotedWaMessageId ?? null,
+          quoted_text: null,
+          reaction_emoji: null,
+          target_wa_message_id: null,
+          raw_payload: { fromMe: true, direction: 'outbound_ai', sender_name: 'Rasayani Bot' },
+          is_group: task.chatJid.endsWith('@g.us'),
+        }).catch(() => undefined);
+      }
+      return sentId;
     },
     onSendFailure: async (task, error) => {
       if (task.audioBuffer && !task.text) {

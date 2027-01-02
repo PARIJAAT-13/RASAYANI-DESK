@@ -252,6 +252,21 @@ export class SupabaseRepo {
     input: CreateLedgerRecordInput,
     audit: AuditActorContext
   ): Promise<LedgerRecord> {
+    // Bug #1: Strict 1-to-1 idempotency per (org_id, source_wa_message_id)
+    if (input.source_wa_message_id) {
+      const { data: existing } = await this.client
+        .from('ledger_records')
+        .select('*')
+        .eq('org_id', input.org_id)
+        .eq('source_wa_message_id', input.source_wa_message_id)
+        .neq('status', 'void')
+        .limit(1)
+        .maybeSingle();
+      if (existing) {
+        return normalizeLedgerRecord(existing);
+      }
+    }
+
     const { data, error } = await this.client
       .from('ledger_records')
       .insert({

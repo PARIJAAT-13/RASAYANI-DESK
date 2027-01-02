@@ -17,7 +17,7 @@ import { useToast } from '../ui/ToastProvider';
 export default function PatientCallingPanel() {
   const { pushToast } = useToast();
   const { subscribe } = useLiveSync();
-  const [tasks, setTasks] = useState<PatientCallTask[]>([]);
+  const [tasks, setTasks] = useState<Array<PatientCallTask & { missed_count?: number; latest_at?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [migrationPending, setMigrationPending] = useState(false);
   const [noteById, setNoteById] = useState<Record<string, string>>({});
@@ -166,7 +166,9 @@ export default function PatientCallingPanel() {
                             : 'teal'
                       }
                     >
-                      {t.reason.replace('_', ' ')}
+                      {t.reason === 'missed_call' && (t.missed_count ?? 1) > 1
+                        ? `Missed ×${t.missed_count}`
+                        : t.reason.replace('_', ' ')}
                     </StatusBadge>
                     {t.outcome && (
                       <StatusBadge tone="ok">{t.outcome.replace('_', ' ')}</StatusBadge>
@@ -174,6 +176,18 @@ export default function PatientCallingPanel() {
                   </div>
                   <div className="mt-0.5 font-mono text-[11px] text-[#5B6E68] tabular-nums">
                     +{t.patient_phone}
+                    {t.latest_at && (
+                      <span className="ml-2 font-sans text-[#849690]">
+                        · Last:{' '}
+                        {new Intl.DateTimeFormat('en-IN', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          day: 'numeric',
+                          month: 'short',
+                          timeZone: 'Asia/Kolkata',
+                        }).format(new Date(t.latest_at))}
+                      </span>
+                    )}
                   </div>
                 </div>
 

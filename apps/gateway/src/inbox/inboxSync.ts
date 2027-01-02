@@ -186,7 +186,7 @@ export class InboxSync {
       const displayTitle =
         existing?.display_title ??
         (event.isGroup
-          ? `Group ${event.chatJid.split('@')[0].slice(-6)}`
+          ? `Clinic Group (${event.chatJid.split('@')[0].slice(-6)})`
           : event.senderPhone ?? event.senderJid.split('@')[0]);
 
       await this.store.upsertThread({

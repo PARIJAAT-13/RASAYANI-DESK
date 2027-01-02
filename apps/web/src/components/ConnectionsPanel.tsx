@@ -584,11 +584,13 @@ export default function ConnectionsPanel({
                   </div>
                 </div>
                 <span
-                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase ${
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
                     STATUS_PILL[data.meta_whatsapp.status]
                   }`}
                 >
-                  {data.meta_whatsapp.status}
+                  {data.meta_whatsapp.status === 'missing'
+                    ? 'Not connected yet'
+                    : data.meta_whatsapp.status}
                 </span>
               </div>
 

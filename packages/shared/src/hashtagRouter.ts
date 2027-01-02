@@ -200,32 +200,80 @@ export function parseTagAdminCommand(text: string | null | undefined): ParsedTag
     return { action: 'remove', hashtag: tag };
   }
 
-  const addMatch = trimmed.match(/^\/tag\s+add\s+(\S+)\s+(\S+)(?:\s+([\s\S]+))?$/i);
+  // Support:
+  //   /tag add #stock                       -> custom_log
+  //   /tag add #stock Clinic stock alerts   -> custom_log + displayLabel
+  //   /tag add #panchakarma therapy         -> explicit valid bucket
+  //   /tag add #vendor expense requires_amount
+  const addMatch = trimmed.match(/^\/tag\s+add\s+(\S+)(?:\s+([\s\S]+))?$/i);
   if (addMatch) {
     const tag = normalizeHashtag(addMatch[1]);
-    const rawBucket = addMatch[2].trim().toLowerCase() as HashtagTargetBucket;
-    const extras = (addMatch[3] ?? '').toLowerCase();
-
-    if (!tag || !VALID_TARGET_BUCKETS.includes(rawBucket)) {
+    if (!tag) {
       return {
         action: 'invalid',
-        usage: `Usage: /tag add #panchakarma therapy [requires_amount] [requires_party]. Valid buckets: ${VALID_TARGET_BUCKETS.join(', ')}`,
+        usage: `Usage: /tag add #stock [description or bucket]. Valid buckets: ${VALID_TARGET_BUCKETS.join(', ')}`,
       };
     }
 
-    const isFin = isFinancialBucket(rawBucket);
+    const restRaw = (addMatch[2] ?? '').trim();
+    const restParts = restRaw ? restRaw.split(/\s+/) : [];
+    const firstWord = (restParts[0] ?? '').toLowerCase() as HashtagTargetBucket;
+    const hasExplicitBucket = VALID_TARGET_BUCKETS.includes(firstWord);
+
+    // Reject single snake_case tokens like `unknown_bucket` that look like an invalid bucket name
+    if (
+      restParts.length === 1 &&
+      !hasExplicitBucket &&
+      /^[a-z]+_[a-z0-9_]+$/.test(firstWord) &&
+      !/^(?:requires_amount|requires_party|auto_approve)$/.test(firstWord)
+    ) {
+      return {
+        action: 'invalid',
+        usage: `Unknown bucket "${restParts[0]}". Valid buckets: ${VALID_TARGET_BUCKETS.join(', ')}`,
+      };
+    }
+
+    const inferredBucket: HashtagTargetBucket =
+      tag === '#income' || tag === '#collection' || tag === '#fee'
+        ? 'income'
+        : tag === '#expense' || tag === '#spend'
+          ? 'expense'
+          : tag === '#vendor' || tag === '#supplier'
+            ? 'vendor_payment'
+            : tag === '#therapy' || tag === '#panchakarma'
+              ? 'therapy'
+              : tag === '#note' || tag === '#notes'
+                ? 'notes'
+                : tag === '#remind' || tag === '#reminder'
+                  ? 'reminders'
+                  : 'custom_log';
+
+    const targetBucket: HashtagTargetBucket = hasExplicitBucket
+      ? firstWord
+      : inferredBucket;
+    const trailingText = hasExplicitBucket
+      ? restParts.slice(1).join(' ')
+      : restRaw;
+    const extras = trailingText.toLowerCase();
+
+    const isFin = isFinancialBucket(targetBucket);
     const requiresAmount = /requires_amount|amount/.test(extras) || isFin;
-    const requiresParty = /requires_party|party/.test(extras) || rawBucket === 'vendor_payment';
+    const requiresParty = /requires_party|party/.test(extras) || targetBucket === 'vendor_payment';
     const requiresApproval = isFin && !/auto_approve/.test(extras);
     const prettyTag = tag.slice(1).replace(/_/g, ' ');
+    const customLabel = trailingText
+      .replace(/\b(?:requires_amount|requires_party|auto_approve)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
     const displayLabel =
+      customLabel ||
       prettyTag.charAt(0).toUpperCase() + prettyTag.slice(1) ||
-      DEFAULT_BUCKET_LABELS[rawBucket];
+      DEFAULT_BUCKET_LABELS[targetBucket];
 
     return {
       action: 'add',
       hashtag: tag,
-      targetBucket: rawBucket,
+      targetBucket,
       displayLabel,
       requiresAmount,
       requiresParty,

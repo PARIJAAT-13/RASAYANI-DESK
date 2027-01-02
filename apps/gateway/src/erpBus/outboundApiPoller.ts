@@ -27,31 +27,56 @@ const VOICE_TEST_PREFIX = 'voice_test://';
 export class OutboundApiPoller {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
+  private stopped = false;
   private readonly inFlightIds = new Set<string>();
-  private readonly pollIntervalMs: number;
+  private readonly activeIntervalMs: number;
+  private readonly idleIntervalMs: number;
+  private readonly enabled: boolean;
 
   constructor(private readonly options: OutboundApiPollerOptions) {
     const envMs = Number(process.env.OUTBOUND_POLL_INTERVAL_MS ?? '');
-    const resolved =
+    this.activeIntervalMs =
       options.pollIntervalMs ??
-      (Number.isFinite(envMs) && envMs >= 250 ? Math.floor(envMs) : 800);
-    this.pollIntervalMs = resolved;
+      (Number.isFinite(envMs) && envMs >= 250 ? Math.floor(envMs) : 1_000);
+    this.idleIntervalMs = Math.max(this.activeIntervalMs, 10_000);
+    // Polling Fix #5: Gate behind ENABLE_EXTERNAL_OUTBOUND_POLLER=true (default false unless explicit pollIntervalMs passed)
+    this.enabled =
+      options.pollIntervalMs !== undefined ||
+      ['true', '1', 'yes'].includes(
+        (process.env.ENABLE_EXTERNAL_OUTBOUND_POLLER ?? '').trim().toLowerCase()
+      );
+  }
+
+  private scheduleNext(delayMs: number): void {
+    if (this.stopped) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      void this.tick().then((count) => {
+        this.scheduleNext(count > 0 ? this.activeIntervalMs : this.idleIntervalMs);
+      });
+    }, delayMs);
   }
 
   start(): void {
+    if (!this.enabled) {
+      this.options.logger.info(
+        'OutboundApiPoller disabled (set ENABLE_EXTERNAL_OUTBOUND_POLLER=true to enable)'
+      );
+      return;
+    }
+    this.stopped = false;
     if (this.timer) return;
-    this.timer = setInterval(() => {
-      void this.tick();
-    }, this.pollIntervalMs);
+    this.scheduleNext(this.activeIntervalMs);
     this.options.logger.info(
-      { pollIntervalMs: this.pollIntervalMs },
-      'Module 4+9 OutboundApiPoller started'
+      { activeIntervalMs: this.activeIntervalMs, idleIntervalMs: this.idleIntervalMs },
+      'Module 4+9 OutboundApiPoller started (adaptive backoff)'
     );
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.timer) {
-      clearInterval(this.timer);
+      clearTimeout(this.timer);
       this.timer = null;
     }
   }

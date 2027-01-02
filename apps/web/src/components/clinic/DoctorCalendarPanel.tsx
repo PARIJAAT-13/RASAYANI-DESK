@@ -2,7 +2,12 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { getISTDateString } from '@rasayani/shared/parser';
-import type { GeneratedDaySlot } from '@rasayani/shared/clinicSuite';
+import {
+  CLINIC_TIMINGS_DISPLAY,
+  getNextOpenClinicDateIst,
+  isClinicClosedDayIst,
+  type GeneratedDaySlot,
+} from '@rasayani/shared/clinicSuite';
 import type { ClinicResource } from '@rasayani/shared/types';
 import { CalendarDays, CheckCircle2, RefreshCw, Ticket, X } from 'lucide-react';
 import { StatusBadge } from '../ui/Primitives';
@@ -17,7 +22,10 @@ interface ResourceGridRow {
 export default function DoctorCalendarPanel() {
   const { pushToast } = useToast();
   const { subscribe } = useLiveSync();
-  const [dateStr, setDateStr] = useState(getISTDateString());
+  const [dateStr, setDateStr] = useState(() =>
+    getNextOpenClinicDateIst(getISTDateString())
+  );
+  const [isClosedSunday, setIsClosedSunday] = useState(false);
   const [grid, setGrid] = useState<ResourceGridRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [migrationPending, setMigrationPending] = useState(false);
@@ -41,10 +49,12 @@ export default function DoctorCalendarPanel() {
       });
       const json = (await res.json()) as {
         grid?: ResourceGridRow[];
+        isClosed?: boolean;
         migrationPending?: boolean;
       };
       if (res.ok) {
         setGrid(json.grid ?? []);
+        setIsClosedSunday(Boolean(json.isClosed) || isClinicClosedDayIst(dateStr));
         setMigrationPending(Boolean(json.migrationPending));
       }
     } finally {
@@ -143,7 +153,23 @@ export default function DoctorCalendarPanel() {
         </button>
       </div>
 
-      {grid.length === 0 ? (
+      {isClosedSunday || isClinicClosedDayIst(dateStr) ? (
+        <div className="rounded-xl border border-[#F6D57A] bg-[#FFFBEB] p-8 text-center">
+          <div className="text-base font-bold text-[#92400E]">
+            Clinic Closed (Sunday)
+          </div>
+          <p className="mt-1 text-xs text-[#78350F]">
+            Regular clinic hours are {CLINIC_TIMINGS_DISPLAY} IST. 0 bookable slots on Sunday.
+          </p>
+          <button
+            type="button"
+            onClick={() => setDateStr(getNextOpenClinicDateIst(dateStr))}
+            className="mt-3 rounded-xl bg-[#0D8A5B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A734B]"
+          >
+            Jump to Next Open Day
+          </button>
+        </div>
+      ) : grid.length === 0 ? (
         <div className="rounded-xl border border-[#E6ECE9] bg-white p-8 text-center text-xs text-[#5B6E68]">
           No active doctors or therapy rooms loaded yet.
         </div>
@@ -156,8 +182,7 @@ export default function DoctorCalendarPanel() {
                   <h3 className="text-sm font-bold text-[#0F1F1B]">{resource.name}</h3>
                   <p className="text-[11px] text-[#5B6E68] tabular-nums">
                     {resource.resource_type === 'therapy_room' ? 'Therapy Room' : 'Doctor OPD'} ·{' '}
-                    {resource.slot_duration_min}m slots · {resource.start_hour_ist}:00–
-                    {resource.end_hour_ist}:00 IST
+                    {resource.slot_duration_min}m slots · 9:30 AM to 7:30 PM IST
                   </p>
                 </div>
                 <StatusBadge tone="neutral">

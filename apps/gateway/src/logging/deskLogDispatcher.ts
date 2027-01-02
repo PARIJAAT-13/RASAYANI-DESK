@@ -157,6 +157,21 @@ export class SupabaseDeskLogStore implements DeskLogStore {
     created_by_role: StaffMember['role'];
     metadata: Record<string, unknown>;
   }): Promise<{ id: string; short_code: string }> {
+    // Bug #1: Strict 1-to-1 idempotency by (org_id, source_wa_message_id)
+    if (input.source_wa_message_id) {
+      const { data: existing } = await this.client
+        .from('ledger_records')
+        .select('id, short_code')
+        .eq('org_id', input.org_id)
+        .eq('source_wa_message_id', input.source_wa_message_id)
+        .neq('status', 'void')
+        .limit(1)
+        .maybeSingle();
+      if (existing) {
+        return existing as { id: string; short_code: string };
+      }
+    }
+
     const { data, error } = await this.client
       .from('ledger_records')
       .insert({
@@ -197,6 +212,19 @@ export class SupabaseDeskLogStore implements DeskLogStore {
     created_by_staff_id: string | null;
     source_wa_msg_id: string | null;
   }): Promise<DeskCategoryLog> {
+    if (input.source_wa_msg_id) {
+      const { data: existing } = await this.client
+        .from('desk_category_logs')
+        .select('*')
+        .eq('org_id', input.org_id)
+        .eq('source_wa_msg_id', input.source_wa_msg_id)
+        .limit(1)
+        .maybeSingle();
+      if (existing) {
+        return existing as DeskCategoryLog;
+      }
+    }
+
     const { data, error } = await this.client
       .from('desk_category_logs')
       .insert(input)
@@ -324,24 +352,35 @@ export class DeskLogDispatcher {
     }
 
     if (cmd.action === 'add') {
-      const saved = await this.deps.store.upsertRoute({
-        org_id: org.id,
-        hashtag: cmd.hashtag,
-        display_label: cmd.displayLabel,
-        target_bucket: cmd.targetBucket,
-        default_category: cmd.hashtag.slice(1),
-        requires_amount: cmd.requiresAmount,
-        requires_party: cmd.requiresParty,
-        requires_approval: cmd.requiresApproval,
-        created_by_staff_id: staff.id,
-      });
-      this.routeCache.invalidate(org.id);
-      this.deps.outboundQueue.enqueue({
-        orgId: org.id,
-        chatJid: event.chatJid,
-        text: `${this.deps.botReplyPrefix} ✅ Added hashtag *${saved.hashtag}* → ${saved.display_label} (${saved.target_bucket})`,
-        quotedWaMessageId: event.waMessageId,
-      });
+      try {
+        const saved = await this.deps.store.upsertRoute({
+          org_id: org.id,
+          hashtag: cmd.hashtag,
+          display_label: cmd.displayLabel,
+          target_bucket: cmd.targetBucket,
+          default_category: cmd.hashtag.slice(1),
+          requires_amount: cmd.requiresAmount,
+          requires_party: cmd.requiresParty,
+          requires_approval: cmd.requiresApproval,
+          created_by_staff_id: staff.id,
+        });
+        this.routeCache.invalidate(org.id);
+        this.deps.outboundQueue.enqueue({
+          orgId: org.id,
+          chatJid: event.chatJid,
+          text: `${this.deps.botReplyPrefix} ✅ Added ${saved.hashtag} → ${saved.display_label} (${saved.target_bucket})`,
+          quotedWaMessageId: event.waMessageId,
+        });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : 'Database save failed';
+        this.deps.logger.error({ err: reason, hashtag: cmd.hashtag }, 'Failed to save hashtag route');
+        this.deps.outboundQueue.enqueue({
+          orgId: org.id,
+          chatJid: event.chatJid,
+          text: `${this.deps.botReplyPrefix} ⚠️ Could not add ${cmd.hashtag}: ${reason}`,
+          quotedWaMessageId: event.waMessageId,
+        });
+      }
       return true;
     }
 

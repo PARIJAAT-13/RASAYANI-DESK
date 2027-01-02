@@ -547,25 +547,69 @@ export class ReminderEngine {
 
     if (cmd === 'done') {
       const code = args.match(RM_CODE_RE)?.[1]?.toUpperCase();
-      if (!code) {
-        this.safeSend(
-          org.id,
-          event.chatJid,
-          `${this.deps.botReplyPrefix} ⚠️ Usage: /done RM-1001`,
-          event.waMessageId
-        );
-        return true;
+      let existing: ReminderRecord | null = null;
+
+      if (code) {
+        existing = await this.deps.reminderRepo.findByShortCode(org.id, code);
+        if (!existing) {
+          this.safeSend(
+            org.id,
+            event.chatJid,
+            `${this.deps.botReplyPrefix} ⚠️ Reminder ${code} not found.`,
+            event.waMessageId
+          );
+          return true;
+        }
+      } else {
+        // Bug #9: Bare /done closes the most recently fired / overdue open reminder
+        const now = this.now();
+        const [overdue, today] = await Promise.all([
+          this.deps.reminderRepo.listOverdue(org.id, now.toISOString()),
+          this.deps.reminderRepo.listByWindow(
+            org.id,
+            new Date(now.getTime() - 24 * 60 * 60_000).toISOString(),
+            new Date(now.getTime() + 7 * 24 * 60 * 60_000).toISOString()
+          ),
+        ]);
+        const firedOrOverdue = [...overdue, ...today]
+          .filter((r) => r.status === 'fired' || r.status === 'scheduled' || r.status === 'snoozed')
+          .filter((r, idx, arr) => arr.findIndex((x) => x.id === r.id) === idx);
+
+        const firedOnly = firedOrOverdue
+          .filter((r) => r.status === 'fired' || new Date(r.due_at).getTime() <= now.getTime())
+          .sort(
+            (a, b) =>
+              new Date(b.fired_at ?? b.due_at).getTime() -
+              new Date(a.fired_at ?? a.due_at).getTime()
+          );
+
+        if (firedOnly.length >= 1) {
+          existing = firedOnly[0];
+        } else if (firedOrOverdue.length === 1) {
+          existing = firedOrOverdue[0];
+        } else if (firedOrOverdue.length > 1) {
+          const list = firedOrOverdue
+            .slice(0, 5)
+            .map((r) => `• *${r.short_code}* — ${r.title} (${formatIstShort(r.due_at, now)})`)
+            .join('\n');
+          this.safeSend(
+            org.id,
+            event.chatJid,
+            `${this.deps.botReplyPrefix} Which reminder is done? Reply with \`/done RM-xxxx\`:\n${list}`,
+            event.waMessageId
+          );
+          return true;
+        } else {
+          this.safeSend(
+            org.id,
+            event.chatJid,
+            `${this.deps.botReplyPrefix} ✅ No open reminders right now.`,
+            event.waMessageId
+          );
+          return true;
+        }
       }
-      const existing = await this.deps.reminderRepo.findByShortCode(org.id, code);
-      if (!existing) {
-        this.safeSend(
-          org.id,
-          event.chatJid,
-          `${this.deps.botReplyPrefix} ⚠️ Reminder ${code} not found.`,
-          event.waMessageId
-        );
-        return true;
-      }
+
       const { completed, nextOccurrence } = await this.deps.reminderRepo.markDone(
         org.id,
         existing.id,
@@ -577,7 +621,7 @@ export class ReminderEngine {
       this.safeSend(
         org.id,
         event.chatJid,
-        `${this.deps.botReplyPrefix} ✅ Done [${completed.short_code}]: ${completed.title}${nextLine}`,
+        `${this.deps.botReplyPrefix} ✅ Closed ${completed.short_code}: ${completed.title}${nextLine}`,
         event.waMessageId
       );
       return true;

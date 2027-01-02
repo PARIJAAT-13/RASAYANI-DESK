@@ -320,17 +320,20 @@ export default function AppShell({
           </span>
         </div>
 
-        {/* Center: Global Command Search */}
+        {/* Center: Global Command Search (icon button on mobile so logo never overlaps) */}
         <button
           type="button"
           onClick={onOpenSearch}
-          className="flex h-9 w-full max-w-md items-center justify-between gap-2 rounded-xl border border-[#E6ECE9] bg-[#F2F6F4] px-3 text-xs text-[#5B6E68] transition hover:border-[#D1DDD8] hover:bg-white"
+          aria-label="Search patients, tags, or chats"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#E6ECE9] bg-[#F2F6F4] text-[#5B6E68] transition hover:border-[#D1DDD8] hover:bg-white md:w-full md:max-w-md md:justify-between md:gap-2 md:px-3 md:text-xs"
         >
-          <span className="flex items-center gap-2 truncate">
-            <Search className="h-3.5 w-3.5 shrink-0 text-[#849690]" />
-            <span className="truncate">Search patients, tags, or chats...</span>
+          <span className="flex items-center gap-2 md:truncate">
+            <Search className="h-4 w-4 shrink-0 text-[#849690] md:h-3.5 md:w-3.5" />
+            <span className="hidden truncate md:inline">
+              Search patients, tags, or chats...
+            </span>
           </span>
-          <kbd className="hidden shrink-0 rounded border border-[#D1DDD8] bg-white px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#5B6E68] sm:inline-block">
+          <kbd className="hidden shrink-0 rounded border border-[#D1DDD8] bg-white px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#5B6E68] md:inline-block">
             ⌘K
           </kbd>
         </button>

@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server';
 import { computeInboxAnalytics } from '@rasayani/shared/enterpriseSuite';
+import {
+  isPlaceholderPilotStaff,
+  isStaffRecentlyOnline,
+} from '@rasayani/shared/uxHelpers';
 import type { InboxThread, StaffTask } from '@rasayani/shared/types';
 import {
   createServerSupabaseClient,
@@ -41,7 +45,7 @@ export async function GET(request: Request) {
         .order('name', { ascending: true }),
       supabase
         .from('staff_members')
-        .select('id, display_name, role, is_active, is_online, shift_start_ist, shift_end_ist, allowed_labels')
+        .select('id, display_name, phone_e164, role, is_active, is_online, shift_start_ist, shift_end_ist, allowed_labels, updated_at')
         .eq('org_id', orgId)
         .eq('is_active', true)
         .order('display_name', { ascending: true }),
@@ -82,6 +86,16 @@ export async function GET(request: Request) {
       (tasksRes.data ?? []) as Pick<StaffTask, 'assignee_name' | 'status'>[]
     );
 
+    // Bug #11: Filter placeholder pilot staff & derive online status from real activity (<15m)
+    const nowMs = Date.now();
+    const realStaff = (staffRes.data ?? [])
+      .filter((s) => !isPlaceholderPilotStaff(String(s.display_name ?? '')))
+      .map((s) => ({
+        ...s,
+        last_seen_at: s.updated_at ?? null,
+        is_online: isStaffRecentlyOnline(s.updated_at ?? null, nowMs),
+      }));
+
     return NextResponse.json(
       {
         threads: filtered.map((t) => ({
@@ -89,7 +103,7 @@ export async function GET(request: Request) {
           notes_count: noteCountByThread.get(t.id) ?? 0,
         })),
         labels: labelsRes.data ?? [],
-        staff: staffRes.data ?? [],
+        staff: realStaff,
         analytics,
       },
       { status: 200 }

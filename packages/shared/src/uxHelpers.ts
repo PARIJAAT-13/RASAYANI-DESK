@@ -156,3 +156,65 @@ export function aggregateSelfCheckStatus(items: SelfCheckItem[]): SelfCheckAggre
     headline: 'All systems working smoothly',
   };
 }
+
+/**
+ * Bug #3: Validates Meta WhatsApp Phone Number ID strictly.
+ * Rejects placeholders like PASTE_META_WA_PHONE_NUMBER_ID_HERE, YOUR_..., or sample values.
+ */
+export function isValidMetaPhoneNumberId(raw: string | null | undefined): boolean {
+  const val = (raw ?? '').trim();
+  if (!val) return false;
+  if (/paste_|your_|placeholder|to-?do|\btodo\b|changeme|example|xxx/i.test(val)) return false;
+  return /^\d{8,20}$/.test(val);
+}
+
+/**
+ * Bug #6: Detects a potential duplicate record (same amount + normalized party within 24h).
+ */
+export function findDuplicateLedgerRecord<
+  T extends {
+    id: string;
+    short_code: string;
+    amount_inr: number | null;
+    party_name: string | null;
+    status: string;
+    created_at: string;
+  }
+>(target: T, allRecords: T[]): T | null {
+  if (target.amount_inr === null || target.amount_inr <= 0) return null;
+  const targetParty = (target.party_name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const targetMs = new Date(target.created_at).getTime();
+  const windowMs = 24 * 60 * 60 * 1000;
+
+  for (const cand of allRecords) {
+    if (cand.id === target.id) continue;
+    if (cand.status === 'void') continue;
+    if (cand.amount_inr !== target.amount_inr) continue;
+    const candParty = (cand.party_name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (targetParty !== candParty) continue;
+    const candMs = new Date(cand.created_at).getTime();
+    if (Number.isFinite(targetMs) && Number.isFinite(candMs) && Math.abs(targetMs - candMs) <= windowMs) {
+      return cand;
+    }
+  }
+  return null;
+}
+
+/**
+ * Bug #11: Derives real staff online status from last_seen_at / activity within 15 minutes.
+ */
+export function isStaffRecentlyOnline(
+  lastSeenAt: string | null | undefined,
+  nowMs: number = Date.now(),
+  thresholdMs = 15 * 60 * 1000
+): boolean {
+  if (!lastSeenAt) return false;
+  const ts = new Date(lastSeenAt).getTime();
+  if (!Number.isFinite(ts)) return false;
+  return nowMs - ts >= 0 && nowMs - ts <= thresholdMs;
+}
+
+export function isPlaceholderPilotStaff(displayName: string | null | undefined): boolean {
+  const n = (displayName ?? '').trim().toLowerCase();
+  return n === 'dr. owner (pilot)' || n === 'pilot owner';
+}

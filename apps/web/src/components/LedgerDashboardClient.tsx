@@ -80,13 +80,15 @@ function DashboardInner({
     triggerImmediatePulse,
     setBaseIntervalMs,
     setActiveDomains,
+    status: liveStatus,
+    lastSyncedAt,
   } = useLiveSync();
 
   const [activeSection, setActiveSection] = useState<RailSection>('today');
 
-  // Calm 5s pulse on Setup/Settings; snappy 1.5s pulse on active clinic ops tabs
+  // Polling Fix #2: 10s calm sync when active (60s idle, paused when hidden) across all tabs
   useEffect(() => {
-    setBaseIntervalMs(activeSection === 'settings' ? 5000 : 1500);
+    setBaseIntervalMs(activeSection === 'settings' ? 30_000 : 10_000);
     setActiveDomains(getActiveDomainsForSection(activeSection));
   }, [activeSection, setBaseIntervalMs, setActiveDomains]);
 
@@ -193,41 +195,14 @@ function DashboardInner({
     [inventoryItems]
   );
 
-  useEffect(() => {
-    let active = true;
-    fetch('/api/health/self-check', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((json: { overallStatus?: SelfCheckSeverity; headline?: string } | null) => {
-        if (!active || !json?.overallStatus) return;
-        setHealthStatus(json.overallStatus);
-        setHealthHeadline(json.headline ?? null);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // Silent background refresh of ledger records & health status when watermarks change
+  // Polling Fix #4: Do NOT auto-call 18-table /api/health/self-check from top bar or on a 30s timer!
+  // Only refresh ledger records when the 'ledger' watermark actually increments.
   useEffect(() => {
     return subscribe(['ledger'], () => {
       fetch('/api/records', { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .then((json: { records?: LedgerRecord[] } | null) => {
           if (json?.records) setRecords(json.records);
-        })
-        .catch(() => undefined);
-    });
-  }, [subscribe]);
-
-  useEffect(() => {
-    return subscribe(['gateway'], () => {
-      fetch('/api/health/self-check', { cache: 'no-store' })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((json: { overallStatus?: SelfCheckSeverity; headline?: string } | null) => {
-          if (!json?.overallStatus) return;
-          setHealthStatus(json.overallStatus);
-          setHealthHeadline(json.headline ?? null);
         })
         .catch(() => undefined);
     });
@@ -663,15 +638,29 @@ function DashboardInner({
       ? 'connected'
       : healthStatus === 'warning' || healthStatus === 'error'
         ? 'setup_needed'
-        : connectionsCount && connectionsCount.connected === connectionsCount.total
-          ? 'connected'
-          : connectionsCount
-            ? 'setup_needed'
-            : 'connected';
+        : liveStatus === 'offline'
+          ? 'setup_needed'
+          : connectionsCount && connectionsCount.connected === connectionsCount.total
+            ? 'connected'
+            : connectionsCount
+              ? 'setup_needed'
+              : 'connected';
+
+  const lastSeenLabel = lastSyncedAt
+    ? new Intl.DateTimeFormat('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'Asia/Kolkata',
+      }).format(new Date(lastSyncedAt))
+    : null;
 
   const connectionLabel =
     healthHeadline ??
-    (connectionStatus === 'connected' ? 'All Systems Working' : 'Needs Setup');
+    (liveStatus === 'offline'
+      ? 'Reconnecting...'
+      : lastSeenLabel
+        ? `Synced ${lastSeenLabel} IST`
+        : 'All Systems Working');
 
   return (
     <AppShell

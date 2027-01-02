@@ -4,9 +4,11 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   formatINR,
   formatIST,
+  getISTDateString,
   isExpenseRecord,
   isIncomeRecord,
 } from '@rasayani/shared/parser';
+import { findDuplicateLedgerRecord } from '@rasayani/shared/uxHelpers';
 import type {
   AIReviewQueueItem,
   AuditLog,
@@ -111,6 +113,7 @@ export default function BillingHub({
     initialSubTab === 'approvals' ? 'draft_pending_approval' : 'all'
   );
   const [searchQuery, setSearchQuery] = useState(initialSearch);
+  const [cashflowPeriod, setCashflowPeriod] = useState<'day' | 'week' | 'month'>('day');
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
 
   // Recurring Bills from Super-Assistant API
@@ -207,6 +210,57 @@ export default function BillingHub({
       draftTotal,
     };
   }, [records]);
+
+  const cashflowBuckets = useMemo(() => {
+    const map = new Map<
+      string,
+      { key: string; label: string; moneyIn: number; moneyOut: number; count: number }
+    >();
+
+    for (const r of records) {
+      if (r.status === 'void' || r.status === 'draft_pending_approval') continue;
+      if (!isExpenseRecord(r) && !isIncomeRecord(r)) continue;
+      const d = new Date(r.created_at);
+      if (Number.isNaN(d.getTime())) continue;
+      const dayIst = getISTDateString(d);
+
+      let key = dayIst;
+      let label = dayIst;
+      if (cashflowPeriod === 'month') {
+        key = dayIst.slice(0, 7);
+        label = new Intl.DateTimeFormat('en-IN', {
+          month: 'short',
+          year: 'numeric',
+          timeZone: 'Asia/Kolkata',
+        }).format(d);
+      } else if (cashflowPeriod === 'week') {
+        const [yy, mm, dd] = dayIst.split('-').map(Number);
+        const tmp = new Date(Date.UTC(yy, mm - 1, dd));
+        const dow = tmp.getUTCDay();
+        const mondayOffset = dow === 0 ? -6 : 1 - dow;
+        tmp.setUTCDate(tmp.getUTCDate() + mondayOffset);
+        const wkStart = tmp.toISOString().slice(0, 10);
+        key = wkStart;
+        label = `Week of ${wkStart}`;
+      } else {
+        label = new Intl.DateTimeFormat('en-IN', {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+          timeZone: 'Asia/Kolkata',
+        }).format(d);
+      }
+
+      const prev = map.get(key) ?? { key, label, moneyIn: 0, moneyOut: 0, count: 0 };
+      const amt = r.amount_inr ?? 0;
+      if (isExpenseRecord(r)) prev.moneyOut += amt;
+      else prev.moneyIn += amt;
+      prev.count += 1;
+      map.set(key, prev);
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.key.localeCompare(a.key));
+  }, [records, cashflowPeriod]);
 
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -340,6 +394,87 @@ export default function BillingHub({
               </div>
             )}
 
+            {/* Bug #7: Real Day / Week / Month Cashflow Breakdown (IST) */}
+            {subTab === 'cashflow' && (
+              <div className="overflow-hidden rounded-xl border border-[#E6ECE9] bg-white">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6ECE9] px-5 py-3.5">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#0F1F1B]">
+                      Cashflow Breakdown (IST)
+                    </h3>
+                    <p className="text-xs text-[#5B6E68]">
+                      Confirmed money in, money out, and net profit grouped by period.
+                    </p>
+                  </div>
+                  <div className="inline-flex rounded-xl border border-[#E6ECE9] bg-[#F2F6F4] p-1">
+                    {(['day', 'week', 'month'] as const).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => setCashflowPeriod(p)}
+                        className={`rounded-lg px-3 py-1 text-xs font-semibold capitalize transition ${
+                          cashflowPeriod === p
+                            ? 'bg-[#0F3D33] text-white'
+                            : 'text-[#5B6E68] hover:text-[#0F1F1B]'
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="min-w-full divide-y divide-[#E6ECE9] text-xs">
+                    <thead className="bg-[#F2F6F4] text-left text-[11px] font-semibold uppercase tracking-wider text-[#5B6E68]">
+                      <tr>
+                        <th className="px-4 py-2.5">Period</th>
+                        <th className="px-4 py-2.5 text-right">Money In</th>
+                        <th className="px-4 py-2.5 text-right">Money Out</th>
+                        <th className="px-4 py-2.5 text-right">Net</th>
+                        <th className="px-4 py-2.5 text-right">Entries</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E6ECE9]">
+                      {cashflowBuckets.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-8 text-center text-[#5B6E68]">
+                            No confirmed income or expense entries yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        cashflowBuckets.map((b) => {
+                          const net = b.moneyIn - b.moneyOut;
+                          return (
+                            <tr key={b.key} className="hover:bg-[#F6F8F7]">
+                              <td className="px-4 py-2.5 font-semibold text-[#0F1F1B]">
+                                {b.label}
+                              </td>
+                              <td className="px-4 py-2.5 text-right font-semibold text-[#146C43] tabular-nums">
+                                {formatINR(b.moneyIn)}
+                              </td>
+                              <td className="px-4 py-2.5 text-right font-semibold text-[#B91C1C] tabular-nums">
+                                {formatINR(b.moneyOut)}
+                              </td>
+                              <td
+                                className={`px-4 py-2.5 text-right font-bold tabular-nums ${
+                                  net < 0 ? 'text-[#B91C1C]' : 'text-[#0F3D33]'
+                                }`}
+                              >
+                                {formatINR(net)}
+                              </td>
+                              <td className="px-4 py-2.5 text-right text-[#5B6E68] tabular-nums">
+                                {b.count}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
             {/* Filters & Search */}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap gap-1.5">
@@ -413,10 +548,33 @@ export default function BillingHub({
                           rec.ai_confidence !== null && rec.ai_confidence !== undefined
                             ? Math.round(rec.ai_confidence * 100)
                             : null;
+                        const duplicateMatch =
+                          rec.status === 'draft_pending_approval'
+                            ? findDuplicateLedgerRecord(rec, records)
+                            : null;
+                        const isOut = isExpenseRecord(rec);
                         return (
                           <tr key={rec.id} className="hover:bg-[#F6F8F7]">
                             <td className="whitespace-nowrap px-4 py-3 font-mono font-semibold text-[#0F3D33] tabular-nums">
-                              {rec.short_code}
+                              <div>{rec.short_code}</div>
+                              {rec.status === 'draft_pending_approval' && (
+                                <div className="mt-1 flex flex-col gap-1 font-sans">
+                                  <span
+                                    className={`inline-flex w-fit rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                      isOut
+                                        ? 'bg-[#FEE2E2] text-[#B91C1C]'
+                                        : 'bg-[#E7F5EE] text-[#146C43]'
+                                    }`}
+                                  >
+                                    {isOut ? 'Money out' : 'Money in'}
+                                  </span>
+                                  {duplicateMatch && (
+                                    <span className="inline-flex w-fit rounded-full border border-[#F6D57A] bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-bold text-[#92400E]">
+                                      Possible duplicate of {duplicateMatch.short_code}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </td>
                             <td className="whitespace-nowrap px-4 py-3 capitalize text-[#5B6E68]">
                               <span className="inline-flex items-center gap-1">

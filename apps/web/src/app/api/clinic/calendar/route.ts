@@ -2,8 +2,13 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getISTDateString } from '@rasayani/shared/parser';
 import {
+  CLINIC_CLOSE_HOUR_IST,
+  CLINIC_CLOSE_MINUTE_IST,
+  CLINIC_OPEN_HOUR_IST,
+  CLINIC_OPEN_MINUTE_IST,
   generateDaySlotsIst,
   hasSlotConflict,
+  isClinicClosedDayIst,
   normalizeIndianPhone,
   phoneToWhatsappJid,
 } from '@rasayani/shared/clinicSuite';
@@ -71,22 +76,28 @@ export async function GET(request: Request) {
     const resources = (resRes.data ?? []) as ClinicResource[];
     const appointments = (apptRes.data ?? []) as ClinicAppointment[];
 
+    const isClosedSunday = isClinicClosedDayIst(dateStr);
+
     const grid = resources.map((resource) => {
       const resAppts = appointments.filter((a) => a.resource_id === resource.id);
       return {
         resource,
-        slots: generateDaySlotsIst({
-          dateStr,
-          startHourIst: resource.start_hour_ist,
-          endHourIst: resource.end_hour_ist,
-          slotDurationMin: resource.slot_duration_min,
-          bookedSlots: resAppts,
-        }),
+        slots: isClosedSunday
+          ? []
+          : generateDaySlotsIst({
+              dateStr,
+              startHourIst: Math.max(resource.start_hour_ist, CLINIC_OPEN_HOUR_IST),
+              startMinuteIst: CLINIC_OPEN_MINUTE_IST,
+              endHourIst: Math.min(resource.end_hour_ist, CLINIC_CLOSE_HOUR_IST),
+              endMinuteIst: CLINIC_CLOSE_MINUTE_IST,
+              slotDurationMin: resource.slot_duration_min,
+              bookedSlots: resAppts,
+            }),
       };
     });
 
     return NextResponse.json(
-      { date: dateStr, resources, appointments, grid, migrationPending: false },
+      { date: dateStr, isClosed: isClosedSunday, resources, appointments, grid, migrationPending: false },
       { status: 200 }
     );
   } catch (err) {

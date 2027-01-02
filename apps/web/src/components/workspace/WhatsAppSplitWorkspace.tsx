@@ -94,7 +94,7 @@ const DEFAULT_TEMPLATES: QuickTemplateItem[] = [
   {
     id: 'location',
     label: 'Location / Map',
-    text: 'Rasayani Ayurveda, Hyderabad — Timings: Mon–Sat, 9:30 AM – 7:30 PM IST. Reply here if you need directions.',
+    text: 'Rasayani Ayurveda, Hyderabad - Timings: Mon to Sat, 9:30 AM to 7:30 PM IST. Reply here if you need directions.',
   },
   {
     id: 'prescription',
@@ -1036,7 +1036,11 @@ export default function WhatsAppSplitWorkspace({
                     }`}
                   >
                     <MessageSquare className="h-3.5 w-3.5" />
-                    Send to Patient (WhatsApp)
+                    {selectedThread.channel === 'baileys_group'
+                      ? 'Send to Staff Group'
+                      : selectedThread.channel === 'baileys_dm'
+                        ? 'Send to Staff'
+                        : 'Send to Patient (WhatsApp)'}
                   </button>
                   <button
                     type="button"

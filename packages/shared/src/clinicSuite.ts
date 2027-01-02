@@ -132,21 +132,83 @@ function formatSlotLabelIst(date: Date): string {
   return `${h}:${min} ${ampm}`;
 }
 
+export const CLINIC_OPEN_HOUR_IST = 9;
+export const CLINIC_OPEN_MINUTE_IST = 30;
+export const CLINIC_CLOSE_HOUR_IST = 19;
+export const CLINIC_CLOSE_MINUTE_IST = 30;
+export const CLINIC_TIMINGS_DISPLAY = 'Mon to Sat, 9:30 AM to 7:30 PM';
+
+export function isClinicClosedDayIst(dateStr: string): boolean {
+  const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return false;
+  const y = Number(match[1]);
+  const m = Number(match[2]) - 1;
+  const d = Number(match[3]);
+  // Check weekday in IST noon so timezone offset never flips day
+  const utcNoon = new Date(Date.UTC(y, m, d, 6, 30, 0, 0));
+  const istDow = toIstShifted(utcNoon).getUTCDay();
+  return istDow === 0; // Sunday closed
+}
+
+export function getNextOpenClinicDateIst(dateStr: string): string {
+  const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return dateStr;
+  let cur = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 6, 30));
+  for (let i = 0; i < 7; i += 1) {
+    const shifted = toIstShifted(cur);
+    const str = `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`;
+    if (!isClinicClosedDayIst(str)) return str;
+    cur = new Date(cur.getTime() + DAY_MS);
+  }
+  return dateStr;
+}
+
 export function generateDaySlotsIst(input: {
   dateStr: string; // YYYY-MM-DD in IST
-  startHourIst: number;
-  endHourIst: number;
+  startHourIst?: number;
+  startMinuteIst?: number;
+  endHourIst?: number;
+  endMinuteIst?: number;
   slotDurationMin: number;
   bookedSlots: SlotBookingLite[];
 }): GeneratedDaySlot[] {
   const match = input.dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) return [];
+  // Strict Clinic Hours: Closed Sundays (0 bookable slots)
+  if (isClinicClosedDayIst(input.dateStr)) return [];
+
   const y = Number(match[1]);
   const m = Number(match[2]) - 1;
   const d = Number(match[3]);
 
-  const startMs = fromIstWallClock(y, m, d, input.startHourIst, 0).getTime();
-  const endMs = fromIstWallClock(y, m, d, input.endHourIst, 0).getTime();
+  // Clamp strictly within clinic hours: Mon to Sat, 9:30 AM to 7:30 PM IST
+  const reqStartMins =
+    (input.startHourIst ?? CLINIC_OPEN_HOUR_IST) * 60 +
+    (input.startMinuteIst ?? CLINIC_OPEN_MINUTE_IST);
+  const reqEndMins =
+    (input.endHourIst ?? CLINIC_CLOSE_HOUR_IST) * 60 +
+    (input.endMinuteIst ?? CLINIC_CLOSE_MINUTE_IST);
+  const clinicOpenMins = CLINIC_OPEN_HOUR_IST * 60 + CLINIC_OPEN_MINUTE_IST;
+  const clinicCloseMins = CLINIC_CLOSE_HOUR_IST * 60 + CLINIC_CLOSE_MINUTE_IST;
+
+  const effStartMins = Math.max(reqStartMins, clinicOpenMins);
+  const effEndMins = Math.min(reqEndMins, clinicCloseMins);
+  if (effEndMins <= effStartMins) return [];
+
+  const startMs = fromIstWallClock(
+    y,
+    m,
+    d,
+    Math.floor(effStartMins / 60),
+    effStartMins % 60
+  ).getTime();
+  const endMs = fromIstWallClock(
+    y,
+    m,
+    d,
+    Math.floor(effEndMins / 60),
+    effEndMins % 60
+  ).getTime();
   const stepMs = Math.max(10, input.slotDurationMin) * 60_000;
 
   const slots: GeneratedDaySlot[] = [];
@@ -278,6 +340,57 @@ export function sortCallQueue<
   });
 }
 
+export interface DeduplicatedCallTask<T> {
+  task: T;
+  missedCount: number;
+  latestAt: string;
+}
+
+/**
+ * Deduplicates pending missed_call tasks by normalized phone number per org,
+ * keeping the latest entry and counting total missed attempts (`missedCount`).
+ */
+export function deduplicateCallTasks<
+  T extends Pick<PatientCallTask, 'id' | 'patient_phone' | 'reason' | 'status' | 'due_at' | 'created_at'>
+>(tasks: T[]): Array<DeduplicatedCallTask<T>> {
+  const missedMap = new Map<string, { task: T; missedCount: number; latestMs: number; latestAt: string }>();
+  const others: Array<DeduplicatedCallTask<T>> = [];
+
+  for (const t of tasks) {
+    if (t.reason === 'missed_call' && t.status === 'pending') {
+      const key = normalizeIndianPhone(t.patient_phone) || t.id;
+      const ts = new Date(t.created_at || t.due_at).getTime();
+      const existing = missedMap.get(key);
+      if (!existing) {
+        missedMap.set(key, {
+          task: t,
+          missedCount: 1,
+          latestMs: ts,
+          latestAt: t.created_at || t.due_at,
+        });
+      } else {
+        existing.missedCount += 1;
+        if (ts > existing.latestMs) {
+          existing.task = t;
+          existing.latestMs = ts;
+          existing.latestAt = t.created_at || t.due_at;
+        }
+      }
+    } else {
+      others.push({ task: t, missedCount: 1, latestAt: t.created_at || t.due_at });
+    }
+  }
+
+  return [
+    ...Array.from(missedMap.values()).map((v) => ({
+      task: v.task,
+      missedCount: v.missedCount,
+      latestAt: v.latestAt,
+    })),
+    ...others,
+  ];
+}
+
 export function buildMissedCallAutoReply(input: {
   orgName: string;
   bookingHint?: string;
@@ -370,7 +483,7 @@ export function buildLeadDripMessage(input: {
   if (input.step === 0) {
     return [
       `Namaste ${first}! 🙏 Thank you for reaching out to *${input.orgName}* regarding *${treatment}*.`,
-      'Our senior Vaidyas offer personalized consultations & authentic Panchakarma therapies (Mon–Sat, 9:30 AM – 7:30 PM IST).',
+      'Our senior Vaidyas offer personalized consultations & authentic Panchakarma therapies (Mon to Sat, 9:30 AM to 7:30 PM IST).',
       'Reply anytime with your preferred day/time and we will hold a slot for you.',
       '',
       '_Reply STOP to opt out._',

@@ -6,6 +6,7 @@ import {
   type IntegrationDbLike,
   type MaskedIntegrationField,
 } from '@rasayani/shared/integrations';
+import { isValidMetaPhoneNumberId } from '@rasayani/shared/uxHelpers';
 import {
   createServerSupabaseClient,
   isSupabaseConfigured,
@@ -96,17 +97,34 @@ export async function checkMigrationStatus(
   };
 }
 
-function summarizeProviderStatus(fields: MaskedIntegrationField[]): {
+function summarizeProviderStatus(
+  fields: MaskedIntegrationField[],
+  resolvedValues?: Record<string, string>
+): {
   status: 'connected' | 'error' | 'configured' | 'missing';
   lastTestMessage: string | null;
   lastTestedAt: string | null;
 } {
-  const required = fields.filter((f) => f.defaultValue === null);
+  // Bug #3: Reject placeholder META_WA_PHONE_NUMBER_ID (e.g. PASTE_META_WA_PHONE_NUMBER_ID_HERE)
+  const sanitizedFields = fields.map((f) => {
+    if (f.key === 'META_WA_PHONE_NUMBER_ID') {
+      const rawVal = resolvedValues?.[f.key] ?? f.displayValue ?? '';
+      if (rawVal && !isValidMetaPhoneNumberId(rawVal)) {
+        return { ...f, configured: false, lastTestStatus: 'untested' as const };
+      }
+      if (!rawVal && f.configured && !isValidMetaPhoneNumberId(resolvedValues?.[f.key] ?? '')) {
+        return { ...f, configured: false, lastTestStatus: 'untested' as const };
+      }
+    }
+    return f;
+  });
+
+  const required = sanitizedFields.filter((f) => f.defaultValue === null);
   const allRequiredConfigured =
     required.length > 0 && required.every((f) => f.configured);
 
   let latestTest: MaskedIntegrationField | null = null;
-  for (const f of fields) {
+  for (const f of sanitizedFields) {
     if (f.lastTestedAt) {
       if (
         !latestTest?.lastTestedAt ||
@@ -211,13 +229,24 @@ export async function buildIntegrationsPayload(orgId: string) {
       .maybeSingle(),
   ]);
 
-  const metaFields = buildMaskedIntegrationView(resolved, 'meta_whatsapp');
+  const metaFieldsRaw = buildMaskedIntegrationView(resolved, 'meta_whatsapp');
+  const metaFields = metaFieldsRaw.map((f) => {
+    if (f.key === 'META_WA_PHONE_NUMBER_ID' && !isValidMetaPhoneNumberId(resolved.values[f.key])) {
+      return {
+        ...f,
+        configured: false,
+        lastTestStatus: 'untested' as const,
+        lastTestMessage: 'Not connected yet — enter your numeric Meta Phone Number ID.',
+      };
+    }
+    return f;
+  });
   const geminiFields = buildMaskedIntegrationView(resolved, 'gemini_ai');
   const optionalFields = buildMaskedIntegrationView(resolved, 'optional_services');
 
-  const metaSummary = summarizeProviderStatus(metaFields);
-  const geminiSummary = summarizeProviderStatus(geminiFields);
-  const optionalSummary = summarizeProviderStatus(optionalFields);
+  const metaSummary = summarizeProviderStatus(metaFields, resolved.values);
+  const geminiSummary = summarizeProviderStatus(geminiFields, resolved.values);
+  const optionalSummary = summarizeProviderStatus(optionalFields, resolved.values);
 
   const opsJids = Array.isArray(orgRowRes.data?.ops_group_jids)
     ? (orgRowRes.data!.ops_group_jids as string[]).filter(Boolean)

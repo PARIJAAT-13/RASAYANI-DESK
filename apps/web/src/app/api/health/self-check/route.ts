@@ -5,6 +5,7 @@ import {
 } from '@rasayani/shared/integrations';
 import {
   aggregateSelfCheckStatus,
+  isValidMetaPhoneNumberId,
   type SelfCheckItem,
 } from '@rasayani/shared/uxHelpers';
 import {
@@ -147,7 +148,7 @@ export async function GET() {
     let geminiReady = Boolean(process.env.GEMINI_API_KEY?.trim());
     let groqReady = Boolean(process.env.GROQ_API_KEY?.trim());
     let metaReady = Boolean(
-      process.env.META_WA_PHONE_NUMBER_ID?.trim() &&
+      isValidMetaPhoneNumberId(process.env.META_WA_PHONE_NUMBER_ID) &&
         process.env.META_WA_ACCESS_TOKEN?.trim()
     );
 
@@ -159,7 +160,7 @@ export async function GET() {
       geminiReady = Boolean(resolved.values.GEMINI_API_KEY?.trim());
       groqReady = Boolean(resolved.values.GROQ_API_KEY?.trim());
       metaReady = Boolean(
-        resolved.values.META_WA_PHONE_NUMBER_ID?.trim() &&
+        isValidMetaPhoneNumberId(resolved.values.META_WA_PHONE_NUMBER_ID) &&
           resolved.values.META_WA_ACCESS_TOKEN?.trim()
       );
     } catch {

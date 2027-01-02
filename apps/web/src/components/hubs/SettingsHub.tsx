@@ -42,6 +42,7 @@ interface StaffRow {
   shift_start_ist: string;
   shift_end_ist: string;
   allowed_labels: string[];
+  last_seen_at?: string | null;
 }
 
 interface McpDiscovery {
@@ -341,7 +342,17 @@ export default function SettingsHub({
                           : 'bg-[#F1F5F9] text-[#475569]'
                       }`}
                     >
-                      {agent.is_online ? 'Online' : 'Offline'}
+                      {agent.is_online
+                        ? 'Online'
+                        : agent.last_seen_at
+                          ? `Last seen ${new Intl.DateTimeFormat('en-IN', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              day: 'numeric',
+                              month: 'short',
+                              timeZone: 'Asia/Kolkata',
+                            }).format(new Date(agent.last_seen_at))}`
+                          : 'Offline'}
                     </button>
                   </div>
                 ))}

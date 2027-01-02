@@ -78,21 +78,69 @@ export async function GET(
         });
       }
     } else {
-      const { data: rawMsgs } = await supabase
-        .from('raw_messages')
-        .select('id, sender_phone, sender_jid, body_text, created_at')
-        .eq('org_id', orgId)
-        .eq('chat_jid', thread.external_chat_id)
-        .not('body_text', 'is', null)
-        .order('created_at', { ascending: true })
-        .limit(100);
+      const [{ data: rawMsgs }, { data: staffRows }, { data: lidRows }] =
+        await Promise.all([
+          supabase
+            .from('raw_messages')
+            .select('id, sender_phone, sender_jid, body_text, raw_payload, created_at')
+            .eq('org_id', orgId)
+            .eq('chat_jid', thread.external_chat_id)
+            .not('body_text', 'is', null)
+            .order('created_at', { ascending: true })
+            .limit(120),
+          supabase
+            .from('staff_members')
+            .select('display_name, phone_e164, jid, lid')
+            .eq('org_id', orgId),
+          supabase.from('jid_lid_map').select('lid, phone_e164'),
+        ]);
+
+      // Bug #10: Build name lookup maps (staff_members + jid_lid_map) so raw phones/@lid show real names
+      const lidToPhone = new Map<string, string>();
+      for (const l of lidRows ?? []) {
+        if (l.lid && l.phone_e164) lidToPhone.set(String(l.lid), String(l.phone_e164));
+      }
+
+      const nameByKey = new Map<string, string>();
+      for (const s of staffRows ?? []) {
+        const name = String(s.display_name ?? '').trim();
+        if (!name) continue;
+        if (s.phone_e164) nameByKey.set(String(s.phone_e164).replace(/\D/g, ''), name);
+        if (s.jid) nameByKey.set(String(s.jid), name);
+        if (s.lid) nameByKey.set(String(s.lid), name);
+      }
+
+      const resolveAuthor = (phone: unknown, jid: unknown, payload: unknown): string => {
+        const p = (payload ?? {}) as Record<string, unknown>;
+        if (typeof p.sender_name === 'string' && p.sender_name.trim()) {
+          return p.sender_name.trim();
+        }
+        const jidStr = typeof jid === 'string' ? jid : '';
+        if (jidStr === 'bot@rasayani.local' || p.fromMe === true || p.direction === 'outbound_ai') {
+          return 'Rasayani Bot';
+        }
+        const directPhone = typeof phone === 'string' ? phone.replace(/\D/g, '') : '';
+        if (directPhone && nameByKey.has(directPhone)) return nameByKey.get(directPhone)!;
+        if (jidStr && nameByKey.has(jidStr)) return nameByKey.get(jidStr)!;
+        const mappedPhone = jidStr ? lidToPhone.get(jidStr)?.replace(/\D/g, '') : '';
+        if (mappedPhone && nameByKey.has(mappedPhone)) return nameByKey.get(mappedPhone)!;
+        if (directPhone) return `+${directPhone.slice(0, 2)} ${directPhone.slice(-4)}`;
+        return 'Staff Member';
+      };
 
       for (const m of rawMsgs ?? []) {
+        const payload = (m.raw_payload ?? {}) as Record<string, unknown>;
+        const isOutbound =
+          m.sender_jid === 'bot@rasayani.local' ||
+          payload.fromMe === true ||
+          payload.direction === 'outbound_ai' ||
+          payload.direction === 'outbound_human';
+
         timeline.push({
           id: String(m.id),
           kind: 'message',
-          direction: 'inbound',
-          author: String(m.sender_phone ?? m.sender_jid ?? 'WhatsApp User'),
+          direction: isOutbound ? 'outbound_ai' : 'inbound',
+          author: resolveAuthor(m.sender_phone, m.sender_jid, m.raw_payload),
           body: String(m.body_text),
           created_at: String(m.created_at),
         });

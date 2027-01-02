@@ -5,8 +5,14 @@ import {
   computeFinancialTotals,
   formatINR,
   getISTDateString,
+  isExpenseRecord,
 } from '@rasayani/shared/parser';
-import { getIstGreeting, type SelfCheckSeverity } from '@rasayani/shared/uxHelpers';
+import { getNextOpenClinicDateIst } from '@rasayani/shared/clinicSuite';
+import {
+  findDuplicateLedgerRecord,
+  getIstGreeting,
+  type SelfCheckSeverity,
+} from '@rasayani/shared/uxHelpers';
 import type {
   ClinicResource,
   InboxThread,
@@ -98,8 +104,8 @@ export default function TodayHomeHub({
     resource_id: '',
     patient_name: '',
     patient_phone: '',
-    date: getISTDateString(),
-    time: '11:00',
+    date: getNextOpenClinicDateIst(getISTDateString()),
+    time: '10:00',
     treatment_label: 'Ayurvedic Consultation',
   });
   const [reminderDraft, setReminderDraft] = useState({
@@ -176,14 +182,65 @@ export default function TodayHomeHub({
     void loadTodayData(false);
   }, [loadTodayData]);
 
+  // Polling Fix #3: Reload ONLY the specific domain that changed (never reload all 6 on a gateway heartbeat!)
   useEffect(() => {
-    return subscribe(
-      ['inbox', 'ledger', 'drafts', 'queue', 'calendar', 'calls', 'gateway'],
-      () => {
-        void loadTodayData(true);
-      }
-    );
-  }, [subscribe, loadTodayData]);
+    const unsubInbox = subscribe(['inbox'], () => {
+      fetch('/api/inbox?status=all', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j: { threads?: InboxThread[] } | null) => {
+          if (j?.threads) setThreads(j.threads);
+        })
+        .catch(() => undefined);
+    });
+    const unsubCal = subscribe(['calendar'], () => {
+      const todayStr = getISTDateString();
+      fetch(`/api/clinic/calendar?date=${encodeURIComponent(todayStr)}`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j: { appointments?: unknown[] } | null) => {
+          if (j?.appointments) setAppointmentsCount(j.appointments.length);
+        })
+        .catch(() => undefined);
+      fetch('/api/receptionist/overview', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j: { pendingBookings?: PendingBookingItem[] } | null) => {
+          if (j?.pendingBookings) setPendingBookings(j.pendingBookings);
+        })
+        .catch(() => undefined);
+    });
+    const unsubCalls = subscribe(['calls'], () => {
+      fetch('/api/clinic/calls', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j: { tasks?: PatientCallTask[] } | null) => {
+          if (j?.tasks) setCallTasks(j.tasks);
+        })
+        .catch(() => undefined);
+    });
+    const unsubRem = subscribe(['reminders'], () => {
+      fetch('/api/reminders', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j: { summary?: { overdueCount?: number; todayCount?: number } } | null) => {
+          if (j?.summary) {
+            setDueRemindersCount((j.summary.overdueCount ?? 0) + (j.summary.todayCount ?? 0));
+          }
+        })
+        .catch(() => undefined);
+    });
+    const unsubDrafts = subscribe(['drafts'], () => {
+      fetch('/api/rough-drafts', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j: { count?: number } | null) => {
+          if (typeof j?.count === 'number') setRoughDraftsCount(j.count);
+        })
+        .catch(() => undefined);
+    });
+    return () => {
+      unsubInbox();
+      unsubCal();
+      unsubCalls();
+      unsubRem();
+      unsubDrafts();
+    };
+  }, [subscribe]);
 
   const waitingThreads = useMemo(
     () =>
@@ -444,45 +501,7 @@ export default function TodayHomeHub({
           </div>
         </div>
 
-        {/* 4 Simple Today Numbers */}
-        <WhatsAppTouchRemote />
-
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <StatCard
-            label="Unread Messages"
-            value={unreadCount}
-            sublabel="Open clinic WhatsApp chats"
-            icon={<MessageSquare className="h-4 w-4 text-[#0D8A5B]" />}
-            tone={unreadCount > 0 ? 'emerald' : 'default'}
-            onClick={onOpenMessages}
-          />
-          <StatCard
-            label="Today's Appointments"
-            value={appointmentsCount}
-            sublabel="Booked doctor & therapy slots"
-            icon={<CalendarPlus className="h-4 w-4 text-[#0F766E]" />}
-            tone="teal"
-            onClick={() => onOpenSchedule('calendar')}
-          />
-          <StatCard
-            label="Today's Collection"
-            value={formatINR(todayFinancials.collectionTotal)}
-            sublabel={`Expenses: ${formatINR(todayFinancials.expenseTotal)} · Net: ${formatINR(todayFinancials.netTotal)}`}
-            icon={<IndianRupee className="h-4 w-4 text-[#0D8A5B]" />}
-            tone={todayFinancials.netTotal < 0 ? 'amber' : 'emerald'}
-            onClick={() => onOpenMoney('cashflow')}
-          />
-          <StatCard
-            label="Pending Follow-Ups"
-            value={dueRemindersCount + pendingCalls.length}
-            sublabel="Reminders & calls to make"
-            icon={<AlarmClock className="h-4 w-4 text-[#92400E]" />}
-            tone={dueRemindersCount + pendingCalls.length > 0 ? 'amber' : 'default'}
-            onClick={() => onOpenSchedule('calls')}
-          />
-        </div>
-
-        {/* 4 Big 1-Tap Quick Action Buttons */}
+        {/* 4 Big 1-Tap Quick Action Buttons — TOP of Home Page */}
         <section className="rounded-2xl border border-[#E6ECE9] bg-white p-5">
           <h2 className="text-base font-bold text-[#0F1F1B]">Quick Desk Actions</h2>
           <p className="mt-0.5 text-sm text-[#5B6E68]">
@@ -548,6 +567,42 @@ export default function TodayHomeHub({
             </button>
           </div>
         </section>
+
+        {/* 4 Simple Today Numbers */}
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <StatCard
+            label="Unread Messages"
+            value={unreadCount}
+            sublabel="Open clinic WhatsApp chats"
+            icon={<MessageSquare className="h-4 w-4 text-[#0D8A5B]" />}
+            tone={unreadCount > 0 ? 'emerald' : 'default'}
+            onClick={onOpenMessages}
+          />
+          <StatCard
+            label="Today's Appointments"
+            value={appointmentsCount}
+            sublabel="Booked doctor & therapy slots"
+            icon={<CalendarPlus className="h-4 w-4 text-[#0F766E]" />}
+            tone="teal"
+            onClick={() => onOpenSchedule('calendar')}
+          />
+          <StatCard
+            label="Today's Collection"
+            value={formatINR(todayFinancials.collectionTotal)}
+            sublabel={`Expenses: ${formatINR(todayFinancials.expenseTotal)} · Net: ${formatINR(todayFinancials.netTotal)}`}
+            icon={<IndianRupee className="h-4 w-4 text-[#0D8A5B]" />}
+            tone={todayFinancials.netTotal < 0 ? 'amber' : 'emerald'}
+            onClick={() => onOpenMoney('cashflow')}
+          />
+          <StatCard
+            label="Pending Follow-Ups"
+            value={dueRemindersCount + pendingCalls.length}
+            sublabel="Reminders & calls to make"
+            icon={<AlarmClock className="h-4 w-4 text-[#92400E]" />}
+            tone={dueRemindersCount + pendingCalls.length > 0 ? 'amber' : 'default'}
+            onClick={() => onOpenSchedule('calls')}
+          />
+        </div>
 
         {/* Needs Your Tap Right Now */}
         <section className="space-y-3">
@@ -631,32 +686,60 @@ export default function TodayHomeHub({
                 </div>
               ))}
 
-              {pendingApprovals.map((rec) => (
-                <div
-                  key={rec.id}
-                  className="flex flex-col gap-3 rounded-2xl border border-[#F6D57A] bg-[#FFFBEB] p-4 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div>
-                    <div className="text-xs font-bold uppercase tracking-wide text-[#92400E]">
-                      Needs Your OK · {rec.short_code}
-                    </div>
-                    <div className="mt-0.5 text-sm font-bold text-[#0F1F1B]">
-                      {rec.description}
-                    </div>
-                    <div className="text-xs text-[#5B6E68]">
-                      {rec.party_name ? `${rec.party_name} · ` : ''}Please confirm before adding to totals.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void onApproveDraft(rec.id)}
-                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0D8A5B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A734B] tabular-nums"
+              {pendingApprovals.map((rec) => {
+                const isOut = isExpenseRecord(rec);
+                const dup = findDuplicateLedgerRecord(rec, records);
+                const amtText = rec.amount_inr ? formatINR(rec.amount_inr) : 'Entry';
+                const partyText = rec.party_name
+                  ? ` ${isOut ? 'to' : 'from'} ${rec.party_name}`
+                  : '';
+                return (
+                  <div
+                    key={rec.id}
+                    className={`flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between ${
+                      isOut
+                        ? 'border-[#FECACA] bg-[#FFF8F6]'
+                        : 'border-[#BFE6D0] bg-[#F4FBF7]'
+                    }`}
                   >
-                    <CheckCircle2 className="h-4 w-4" />
-                    Approve {rec.amount_inr ? formatINR(rec.amount_inr) : 'Entry'}
-                  </button>
-                </div>
-              ))}
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                            isOut
+                              ? 'bg-[#FEE2E2] text-[#B91C1C]'
+                              : 'bg-[#E7F5EE] text-[#146C43]'
+                          }`}
+                        >
+                          {isOut ? `Money out: ${amtText}${partyText}` : `Money in: ${amtText}${partyText}`}
+                        </span>
+                        <span className="font-mono text-xs font-semibold text-[#5B6E68]">
+                          {rec.short_code}
+                        </span>
+                        {dup && (
+                          <span className="inline-flex rounded-full border border-[#F6D57A] bg-[#FEF3C7] px-2 py-0.5 text-[10px] font-bold text-[#92400E]">
+                            Possible duplicate of {dup.short_code}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 text-sm font-bold text-[#0F1F1B]">
+                        {rec.description}
+                      </div>
+                      <div className="text-xs text-[#5B6E68]">
+                        Please confirm before adding to totals.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void onApproveDraft(rec.id)}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#0D8A5B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0A734B] tabular-nums"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      Approve {amtText}
+                    </button>
+                  </div>
+                );
+              })}
 
               {waitingThreads.map((t) => (
                 <div
@@ -722,6 +805,9 @@ export default function TodayHomeHub({
             </div>
           )}
         </section>
+
+        {/* One-Click WhatsApp Menu Remote — BOTTOM of Home Page */}
+        <WhatsAppTouchRemote />
       </div>
 
       {/* Modal: + Walk-In Patient */}

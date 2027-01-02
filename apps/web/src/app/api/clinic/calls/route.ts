@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
+  deduplicateCallTasks,
   normalizeIndianPhone,
   phoneToWhatsappJid,
   sortCallQueue,
@@ -61,10 +62,15 @@ export async function GET(request: Request) {
     }
 
     const sorted = sortCallQueue((data ?? []) as PatientCallTask[]);
+    const deduped = deduplicateCallTasks(sorted).map(({ task, missedCount, latestAt }) => ({
+      ...task,
+      missed_count: missedCount,
+      latest_at: latestAt,
+    }));
     return NextResponse.json(
       {
-        tasks: sorted,
-        pendingCount: sorted.filter((t) => t.status === 'pending').length,
+        tasks: deduped,
+        pendingCount: deduped.filter((t) => t.status === 'pending').length,
         migrationPending: false,
       },
       { status: 200 }

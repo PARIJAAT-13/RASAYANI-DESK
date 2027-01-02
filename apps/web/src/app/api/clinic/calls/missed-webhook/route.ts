@@ -74,20 +74,52 @@ export async function POST(request: Request) {
       .eq('id', orgId)
       .maybeSingle();
 
-    const { data: task, error } = await supabase
+    // Bug #8: Deduplicate pending missed calls by normalized phone number per org
+    const { data: existingMissed } = await supabase
       .from('patient_call_tasks')
-      .insert({
-        org_id: orgId,
-        patient_name: callerName,
-        patient_phone: phone,
-        patient_jid: destJid,
-        reason: 'missed_call',
-        priority: 1,
-        status: 'pending',
-        wa_auto_reply_sent_at: destJid ? nowIso : null,
-      })
       .select('*')
-      .single();
+      .eq('org_id', orgId)
+      .eq('patient_phone', phone)
+      .eq('reason', 'missed_call')
+      .eq('status', 'pending')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    let task = existingMissed;
+    let error: { message?: string } | null = null;
+
+    if (existingMissed) {
+      const upd = await supabase
+        .from('patient_call_tasks')
+        .update({
+          patient_name: callerName !== 'Missed Caller' ? callerName : existingMissed.patient_name,
+          due_at: nowIso,
+          wa_auto_reply_sent_at: destJid ? nowIso : existingMissed.wa_auto_reply_sent_at,
+        })
+        .eq('id', existingMissed.id)
+        .select('*')
+        .single();
+      task = upd.data ?? existingMissed;
+      error = upd.error;
+    } else {
+      const ins = await supabase
+        .from('patient_call_tasks')
+        .insert({
+          org_id: orgId,
+          patient_name: callerName,
+          patient_phone: phone,
+          patient_jid: destJid,
+          reason: 'missed_call',
+          priority: 1,
+          status: 'pending',
+          wa_auto_reply_sent_at: destJid ? nowIso : null,
+        })
+        .select('*')
+        .single();
+      task = ins.data;
+      error = ins.error;
+    }
 
     if (error || !task) {
       return NextResponse.json(
