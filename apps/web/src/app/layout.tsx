@@ -20,6 +20,10 @@ export const metadata: Metadata = {
   title: 'Rasayani Desk — Clinic Operations & WhatsApp Workspace',
   description:
     'WhatsApp-native clinic operations, AI receptionist & ledger workspace for Rasayani Ayurveda, Hyderabad',
+  icons: {
+    icon: '/rasayani-logo.png',
+    apple: '/rasayani-logo.png',
+  },
 };
 
 export default function RootLayout({

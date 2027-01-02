@@ -7,7 +7,6 @@ import {
   HelpCircle,
   Home,
   IndianRupee,
-  Leaf,
   LogOut,
   Menu,
   MessageSquare,
@@ -125,15 +124,18 @@ export default function AppShell({
   const renderRailContent = () => (
     <div className="flex h-full flex-col items-center justify-between py-3">
       <div className="flex w-full flex-col items-center gap-1.5">
-        {/* Monogram */}
+        {/* Brand Logo Mark */}
         <button
           type="button"
           onClick={() => handleNav('today')}
-          title="Rasayani Desk — Today"
-          className="relative mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-[#1C574A] text-sm font-bold tracking-tight text-white shadow-inner ring-1 ring-[#D4A74A]/40 transition hover:bg-[#0D8A5B]"
+          title="Rasayani Ayurveda — Today"
+          className="mb-3 flex h-11 w-11 items-center justify-center overflow-hidden rounded-xl bg-white p-1 shadow-sm ring-1 ring-[#D4A74A]/50 transition hover:scale-105"
         >
-          <span>RD</span>
-          <Leaf className="absolute -right-1 -top-1 h-3.5 w-3.5 text-[#D4A74A]" />
+          <img
+            src="/rasayani-logo.png"
+            alt="Rasayani Ayurveda"
+            className="h-full w-full object-contain"
+          />
         </button>
 
         {RAIL_PRIMARY.map((item) => {
@@ -243,8 +245,12 @@ export default function AppShell({
           </button>
 
           <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0F3D33] text-white">
-              <Leaf className="h-4 w-4 text-[#D4A74A]" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#E6ECE9] bg-white p-0.5 shadow-sm">
+              <img
+                src="/rasayani-logo.png"
+                alt="Rasayani Ayurveda"
+                className="h-full w-full object-contain"
+              />
             </div>
             <div className="hidden sm:block leading-tight">
               <div className="text-sm font-bold tracking-tight text-[#0F3D33]">

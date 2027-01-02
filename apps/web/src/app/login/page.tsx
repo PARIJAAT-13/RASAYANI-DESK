@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Leaf, Lock } from 'lucide-react';
+import { Lock } from 'lucide-react';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -38,12 +38,13 @@ export default function LoginPage() {
   return (
     <main className="flex min-h-screen w-full items-center justify-center bg-[#F6F8F7] px-4 py-12">
       <div className="w-full max-w-sm overflow-hidden rounded-3xl border border-[#E6ECE9] bg-white shadow-xl">
-        <div className="bg-[#0F3D33] px-6 py-7 text-center text-white">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#1C574A] ring-1 ring-[#D4A74A]/50">
-            <Leaf className="h-6 w-6 text-[#D4A74A]" />
-          </div>
-          <h1 className="mt-3 text-xl font-bold tracking-tight">Rasayani Desk</h1>
-          <p className="mt-1 text-xs text-[#C7DFD7]">
+        <div className="border-b border-[#E6ECE9] bg-white px-6 pb-5 pt-7 text-center">
+          <img
+            src="/rasayani-logo.png"
+            alt="Rasayani Ayurveda"
+            className="mx-auto h-24 w-auto object-contain"
+          />
+          <p className="mt-2.5 text-xs font-medium text-[#5B6E68]">
             Clinic Operations &amp; WhatsApp Workspace
           </p>
         </div>

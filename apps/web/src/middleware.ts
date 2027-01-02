@@ -10,6 +10,7 @@ const PUBLIC_PATHS = [
   '/login',
   '/favicon.ico',
   '/robots.txt',
+  '/rasayani-logo.png',
   '/api/health/live',
   '/api/whatsapp/cloud',
   '/api/clinic/leads/webhook',
