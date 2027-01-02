@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { DrawerModal, EmptyState, StatusBadge } from '../ui/Primitives';
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useToast } from '../ui/ToastProvider';
 import { logAndFormatError } from '@/lib/friendlyError';
 
@@ -34,6 +35,7 @@ const BUCKET_LABEL: Record<string, string> = Object.fromEntries(
 
 export default function HashtagRulesPanel() {
   const { pushToast } = useToast();
+  const { subscribe } = useLiveSync();
   const [routes, setRoutes] = useState<HashtagRoute[]>([]);
   const [logs, setLogs] = useState<DeskCategoryLog[]>([]);
   const [loading, setLoading] = useState(true);
@@ -52,8 +54,8 @@ export default function HashtagRulesPanel() {
     requires_approval: false,
   });
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [rRes, lRes] = await Promise.all([
         fetch('/api/hashtag-routes', { cache: 'no-store' }),
@@ -73,15 +75,21 @@ export default function HashtagRulesPanel() {
       }
       if (lRes.ok) setLogs(lJson.logs ?? []);
     } catch (err) {
-      pushToast(logAndFormatError('hashtag-routes', err), 'error');
+      if (!silent) pushToast(logAndFormatError('hashtag-routes', err), 'error');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [pushToast]);
 
   useEffect(() => {
-    void loadAll();
+    void loadAll(false);
   }, [loadAll]);
+
+  useEffect(() => {
+    return subscribe(['desk_logs'], () => {
+      void loadAll(true);
+    });
+  }, [subscribe, loadAll]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();

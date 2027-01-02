@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { StatCard, StatusBadge } from '../ui/Primitives';
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useToast } from '../ui/ToastProvider';
 
 const STATUS_META: Record<QueueTokenStatus, { label: string; tone: 'warn' | 'teal' | 'booking' | 'ok' | 'neutral' }> = {
@@ -25,6 +26,7 @@ const STATUS_META: Record<QueueTokenStatus, { label: string; tone: 'warn' | 'tea
 
 export default function FrontDeskQueuePanel() {
   const { pushToast } = useToast();
+  const { subscribe, triggerImmediatePulse } = useLiveSync();
   const [tokens, setTokens] = useState<ClinicQueueToken[]>([]);
   const [avgWait, setAvgWait] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -40,8 +42,8 @@ export default function FrontDeskQueuePanel() {
   });
   const [submitting, setSubmitting] = useState(false);
 
-  const loadQueue = useCallback(async () => {
-    setLoading(true);
+  const loadQueue = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch('/api/clinic/queue', { cache: 'no-store' });
       const json = (await res.json()) as {
@@ -55,13 +57,19 @@ export default function FrontDeskQueuePanel() {
         setMigrationPending(Boolean(json.migrationPending));
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadQueue();
+    void loadQueue(false);
   }, [loadQueue]);
+
+  useEffect(() => {
+    return subscribe(['queue'], () => {
+      void loadQueue(true);
+    });
+  }, [subscribe, loadQueue]);
 
   const issueToken = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,6 +105,10 @@ export default function FrontDeskQueuePanel() {
   };
 
   const advance = async (id: string, nextStatus: QueueTokenStatus) => {
+    // Optimistic 0ms status transition
+    setTokens((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, status: nextStatus } : t))
+    );
     const res = await fetch(`/api/clinic/queue/${id}/action`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -104,6 +116,7 @@ export default function FrontDeskQueuePanel() {
     });
     if (!res.ok) {
       pushToast('Failed to update token status.', 'error');
+      await loadQueue(true);
       return;
     }
     pushToast(
@@ -112,7 +125,8 @@ export default function FrontDeskQueuePanel() {
         : `Token moved to ${STATUS_META[nextStatus].label}.`,
       'success'
     );
-    await loadQueue();
+    triggerImmediatePulse();
+    await loadQueue(true);
   };
 
   const waitingCount = tokens.filter((t) => t.status === 'waiting').length;

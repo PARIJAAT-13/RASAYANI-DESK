@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
@@ -9,8 +11,14 @@ import makeWASocket, {
 import qrcode from 'qrcode-terminal';
 import type { Logger } from 'pino';
 import { computeReconnectBackoffMs } from '@rasayani/shared/prodSecurity';
+import {
+  QR_EXPIRY_TTL_MS,
+  type GatewayConnectionState,
+  type GatewayControlCommand,
+} from '@rasayani/shared/liveSync';
 import type { GatewayConfig } from '../config.js';
 import type { SupabaseRepo } from '../db/supabase.js';
+import type { WaGatewayLiveState } from '../health/heartbeat.js';
 import { extractPhoneFromJid, type LidResolver } from './extractor.js';
 import type { OutboundQueue } from './outboundQueue.js';
 
@@ -21,6 +29,7 @@ export interface WhatsAppClientDeps {
   logger: Logger;
   onMessage: (msg: WAMessage) => Promise<void>;
   getAdminAlertJid: () => Promise<string | null>;
+  onStateChange?: (state: WaGatewayLiveState) => void;
 }
 
 export class WhatsAppClient implements LidResolver {
@@ -34,18 +43,118 @@ export class WhatsAppClient implements LidResolver {
   private reconnectAttempts = 0;
   private waConnected = false;
   private waConnecting = false;
+  private connectionState: GatewayConnectionState = 'offline';
   private botPhone: string | null = null;
   private lastError: string | null = null;
+  private qrCode: string | null = null;
+  private qrGeneratedAt: string | null = null;
+  private qrExpiresAt: string | null = null;
 
   constructor(private readonly deps: WhatsAppClientDeps) {}
 
-  getConnectionState() {
+  getConnectionState(): WaGatewayLiveState {
     return {
       connected: this.waConnected,
       connecting: this.waConnecting,
+      connectionState: this.connectionState,
       botPhone: this.botPhone,
       lastError: this.lastError,
+      qrCode: this.qrCode,
+      qrGeneratedAt: this.qrGeneratedAt,
+      qrExpiresAt: this.qrExpiresAt,
     };
+  }
+
+  private emitStateChange(): void {
+    this.deps.onStateChange?.(this.getConnectionState());
+  }
+
+  private clearQrState(): void {
+    this.qrCode = null;
+    this.qrGeneratedAt = null;
+    this.qrExpiresAt = null;
+  }
+
+  private closeCurrentSocketSilently(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.socket) {
+      try {
+        this.socket.ev.removeAllListeners('connection.update');
+        this.socket.ev.removeAllListeners('messages.upsert');
+        this.socket.ev.removeAllListeners('creds.update');
+        this.socket.ev.removeAllListeners('contacts.upsert');
+        this.socket.ev.removeAllListeners('contacts.update');
+        this.socket.end(undefined);
+      } catch {
+        // Ignore close errors while resetting socket
+      }
+      this.socket = null;
+    }
+  }
+
+  private wipeAuthDirectory(): void {
+    const resolved = path.resolve(this.deps.config.waAuthDir);
+    const rootDir = path.parse(resolved).root;
+    if (!resolved || resolved === rootDir || resolved === process.cwd()) {
+      this.deps.logger.error({ resolved }, 'Refusing to wipe unsafe auth directory path');
+      return;
+    }
+    fs.rmSync(resolved, { recursive: true, force: true });
+    this.deps.logger.info({ waAuthDir: resolved }, 'Cleared Baileys auth directory');
+  }
+
+  async executeControlCommand(command: GatewayControlCommand): Promise<void> {
+    if (command === 'reconnect') {
+      this.deps.logger.info('Remote control: reconnecting WhatsApp socket');
+      this.closeCurrentSocketSilently();
+      this.clearQrState();
+      this.waConnected = false;
+      this.waConnecting = true;
+      this.connectionState = 'connecting';
+      this.reconnectAttempts = 0;
+      this.emitStateChange();
+      await this.connect();
+      return;
+    }
+
+    if (command === 'reset_session') {
+      this.deps.logger.warn('Remote control: wiping auth session and requesting fresh QR');
+      this.closeCurrentSocketSilently();
+      this.clearQrState();
+      this.waConnected = false;
+      this.waConnecting = true;
+      this.connectionState = 'connecting';
+      this.botPhone = null;
+      this.lastError = null;
+      this.reconnectAttempts = 0;
+      this.wipeAuthDirectory();
+      this.emitStateChange();
+      await this.connect();
+      return;
+    }
+
+    if (command === 'logout') {
+      this.deps.logger.warn('Remote control: logging out WhatsApp session');
+      if (this.socket) {
+        try {
+          await this.socket.logout();
+        } catch {
+          // Proceed with local cleanup even if remote logout fails
+        }
+      }
+      this.closeCurrentSocketSilently();
+      this.clearQrState();
+      this.waConnected = false;
+      this.waConnecting = false;
+      this.connectionState = 'logged_out';
+      this.botPhone = null;
+      this.lastError = 'Logged out from dashboard';
+      this.wipeAuthDirectory();
+      this.emitStateChange();
+    }
   }
 
   async start(): Promise<void> {
@@ -145,6 +254,8 @@ export class WhatsAppClient implements LidResolver {
 
   private async connect(): Promise<void> {
     this.waConnecting = true;
+    this.connectionState = 'connecting';
+    this.emitStateChange();
     const { config, logger } = this.deps;
     const { state, saveCreds } = await useMultiFileAuthState(config.waAuthDir);
     const { version } = await fetchLatestBaileysVersion();
@@ -177,8 +288,25 @@ export class WhatsAppClient implements LidResolver {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
-        logger.info('Scan the QR code below with Rasayani Clinic WhatsApp:');
+        const now = Date.now();
+        this.waConnected = false;
+        this.waConnecting = false;
+        this.connectionState = 'awaiting_qr';
+        this.qrCode = qr;
+        this.qrGeneratedAt = new Date(now).toISOString();
+        this.qrExpiresAt = new Date(now + QR_EXPIRY_TTL_MS).toISOString();
+        this.lastError = null;
+        this.emitStateChange();
+        logger.info('Scan the QR code below (or inside Setup → Connect WhatsApp & AI):');
         qrcode.generate(qr, { small: true });
+      }
+
+      if (connection === 'connecting') {
+        this.waConnecting = true;
+        if (this.connectionState !== 'awaiting_qr') {
+          this.connectionState = 'connecting';
+        }
+        this.emitStateChange();
       }
 
       if (connection === 'open') {
@@ -225,9 +353,12 @@ export class WhatsAppClient implements LidResolver {
     const { logger } = this.deps;
     this.waConnected = true;
     this.waConnecting = false;
+    this.connectionState = 'connected';
+    this.clearQrState();
     this.reconnectAttempts = 0;
     this.lastError = null;
     this.botPhone = this.socket?.user?.id?.split(':')[0]?.split('@')[0] ?? null;
+    this.emitStateChange();
     logger.info('WhatsApp connection established');
 
     if (this.disconnectAlertTimer) {
@@ -258,11 +389,18 @@ export class WhatsAppClient implements LidResolver {
     const { config, logger } = this.deps;
     this.waConnected = false;
     this.waConnecting = false;
+    if (loggedOut) {
+      this.clearQrState();
+      this.connectionState = 'logged_out';
+    } else if (this.connectionState !== 'awaiting_qr') {
+      this.connectionState = 'connecting';
+    }
     this.lastError = loggedOut
       ? 'WhatsApp session logged out (401)'
       : statusCode
         ? `Disconnected (code ${statusCode})`
         : 'Disconnected';
+    this.emitStateChange();
 
     if (this.disconnectStartedAt === null) {
       this.disconnectStartedAt = Date.now();

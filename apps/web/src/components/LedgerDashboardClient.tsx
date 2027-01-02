@@ -23,8 +23,10 @@ import AppShell, {
   type RailSection,
 } from './shell/AppShell';
 import CommandPalette from './shell/CommandPalette';
+import { LiveSyncProvider, useLiveSync } from './ui/LiveSyncProvider';
 import { ToastProvider, useToast } from './ui/ToastProvider';
 import { UiModeProvider } from './ui/UiModeProvider';
+import type { SyncDomain } from '@rasayani/shared/liveSync';
 import { logAndFormatError } from '@/lib/friendlyError';
 import TodayHomeHub from './hubs/TodayHomeHub';
 import WhatsAppSplitWorkspace from './workspace/WhatsAppSplitWorkspace';
@@ -73,6 +75,7 @@ function DashboardInner({
   initialWebhookDeliveries,
 }: Props) {
   const { pushToast } = useToast();
+  const { subscribe, triggerImmediatePulse } = useLiveSync();
 
   const [activeSection, setActiveSection] = useState<RailSection>('today');
   const [patientsSubTab, setPatientsSubTab] = useState<PatientsSubTab>('queue');
@@ -174,6 +177,31 @@ function DashboardInner({
       active = false;
     };
   }, []);
+
+  // Silent background refresh of ledger records & health status when watermarks change
+  useEffect(() => {
+    return subscribe(['ledger'], () => {
+      fetch('/api/records', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json: { records?: LedgerRecord[] } | null) => {
+          if (json?.records) setRecords(json.records);
+        })
+        .catch(() => undefined);
+    });
+  }, [subscribe]);
+
+  useEffect(() => {
+    return subscribe(['gateway'], () => {
+      fetch('/api/health/self-check', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json: { overallStatus?: SelfCheckSeverity; headline?: string } | null) => {
+          if (!json?.overallStatus) return;
+          setHealthStatus(json.overallStatus);
+          setHealthHeadline(json.headline ?? null);
+        })
+        .catch(() => undefined);
+    });
+  }, [subscribe]);
 
   const navigate = (section: RailSection, subTab?: string) => {
     setActiveSection(section);
@@ -619,6 +647,7 @@ function DashboardInner({
     <AppShell
       activeSection={activeSection}
       onSelectSection={(sec) => navigate(sec)}
+      onOpenConnections={() => navigate('settings', 'connections')}
       orgName={orgName}
       todayLabel={todayLabel}
       connectionStatus={connectionStatus}
@@ -644,8 +673,14 @@ function DashboardInner({
           onOpenSchedule={(sub) => navigate('schedule', sub ?? 'calendar')}
           onOpenMoney={(sub) => navigate('billing', sub ?? 'approvals')}
           onOpenDrafts={() => navigate('assistant', 'drafts')}
-          onApproveDraft={handleApproveDraft}
-          onRecordCreated={(rec) => setRecords((prev) => [rec, ...prev])}
+          onApproveDraft={async (id) => {
+            await handleApproveDraft(id);
+            triggerImmediatePulse();
+          }}
+          onRecordCreated={(rec) => {
+            setRecords((prev) => [rec, ...prev]);
+            triggerImmediatePulse();
+          }}
         />
       )}
 
@@ -779,11 +814,32 @@ function DashboardInner({
   );
 }
 
+function getActiveDomainsForSection(section: RailSection): SyncDomain[] {
+  switch (section) {
+    case 'today':
+      return ['inbox', 'ledger', 'drafts', 'queue', 'calendar', 'calls', 'gateway'];
+    case 'chats':
+      return ['inbox', 'ledger', 'reminders'];
+    case 'patients':
+      return ['queue', 'leads', 'calendar', 'inbox'];
+    case 'schedule':
+      return ['calendar', 'calls', 'reminders'];
+    case 'billing':
+      return ['ledger', 'desk_logs'];
+    case 'assistant':
+      return ['assistant', 'drafts', 'desk_logs', 'media'];
+    case 'settings':
+      return ['gateway'];
+  }
+}
+
 export default function LedgerDashboardClient(props: Props) {
   return (
     <UiModeProvider>
       <ToastProvider>
-        <DashboardInner {...props} />
+        <LiveSyncProvider activeDomains={getActiveDomainsForSection('today')}>
+          <DashboardInner {...props} />
+        </LiveSyncProvider>
       </ToastProvider>
     </UiModeProvider>
   );

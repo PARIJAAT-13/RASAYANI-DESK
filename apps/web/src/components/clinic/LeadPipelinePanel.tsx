@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { DrawerModal, StatCard, StatusBadge } from '../ui/Primitives';
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useToast } from '../ui/ToastProvider';
 
 const KANBAN_STAGES: Array<{
@@ -57,6 +58,7 @@ function formatDripCountdown(nextIso: string | null): string {
 
 export default function LeadPipelinePanel() {
   const { pushToast } = useToast();
+  const { subscribe } = useLiveSync();
   const [leads, setLeads] = useState<ClinicLead[]>([]);
   const [kpis, setKpis] = useState<LeadsKpis>({
     newCount: 0,
@@ -99,8 +101,8 @@ export default function LeadPipelinePanel() {
     }
   }, []);
 
-  const loadLeads = useCallback(async () => {
-    setLoading(true);
+  const loadLeads = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch('/api/clinic/leads', { cache: 'no-store' });
       const json = (await res.json()) as {
@@ -114,7 +116,7 @@ export default function LeadPipelinePanel() {
         setMigrationPending(Boolean(json.migrationPending));
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -130,9 +132,15 @@ export default function LeadPipelinePanel() {
   }, []);
 
   useEffect(() => {
-    void loadLeads();
+    void loadLeads(false);
     void loadQrCampaigns();
   }, [loadLeads, loadQrCampaigns]);
+
+  useEffect(() => {
+    return subscribe(['leads'], () => {
+      void loadLeads(true);
+    });
+  }, [subscribe, loadLeads]);
 
   useEffect(() => {
     const link = buildWaMeQrLink({ businessPhone, prefillMessage: qrPrefill });

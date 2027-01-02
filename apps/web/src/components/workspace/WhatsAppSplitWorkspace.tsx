@@ -35,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import { useToast } from '../ui/ToastProvider';
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useUiMode } from '../ui/UiModeProvider';
 import { SkeletonRows, StatusBadge } from '../ui/Primitives';
 import { logAndFormatError } from '@/lib/friendlyError';
@@ -178,6 +179,7 @@ export default function WhatsAppSplitWorkspace({
   onOpenSchedule,
 }: WhatsAppSplitWorkspaceProps) {
   const { pushToast } = useToast();
+  const { subscribe } = useLiveSync();
   const { isAdmin } = useUiMode();
 
   // Threads & metadata
@@ -218,9 +220,11 @@ export default function WhatsAppSplitWorkspace({
   const [drawerVoiceProfiles, setDrawerVoiceProfiles] = useState<VoiceProfile[]>([]);
   const [aiActionBusy, setAiActionBusy] = useState(false);
 
-  const loadInbox = useCallback(async () => {
-    setLoadingList(true);
-    setSetupError(null);
+  const loadInbox = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoadingList(true);
+      setSetupError(null);
+    }
     try {
       const res = await fetch('/api/inbox?status=all', { cache: 'no-store' });
       const json = (await res.json()) as {
@@ -230,7 +234,7 @@ export default function WhatsAppSplitWorkspace({
         error?: string;
       };
       if (!res.ok) {
-        setSetupError(logAndFormatError('inbox', json.error));
+        if (!silent) setSetupError(logAndFormatError('inbox', json.error));
         return;
       }
       const nextThreads = json.threads ?? [];
@@ -245,9 +249,11 @@ export default function WhatsAppSplitWorkspace({
         setSelectedThreadId(nextThreads[0].id);
       }
     } catch (err) {
-      setSetupError(err instanceof Error ? err.message : 'Unable to load inbox.');
+      if (!silent) {
+        setSetupError(err instanceof Error ? err.message : 'Unable to load inbox.');
+      }
     } finally {
-      setLoadingList(false);
+      if (!silent) setLoadingList(false);
     }
   }, [onUnansweredCountChange, onSlaCountChange, selectedThreadId]);
 
@@ -281,30 +287,48 @@ export default function WhatsAppSplitWorkspace({
     }
   }, []);
 
-  const loadThreadDetail = useCallback(async (tid: string) => {
-    setLoadingTimeline(true);
+  const loadThreadDetail = useCallback(async (tid: string, silent = false) => {
+    if (!silent) setLoadingTimeline(true);
     try {
       const res = await fetch(`/api/inbox/${tid}`, { cache: 'no-store' });
       if (!res.ok) return;
       const json = (await res.json()) as { timeline?: TimelineEntry[] };
-      setTimeline(json.timeline ?? []);
-      setTimeout(() => timelineEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+      const nextTimeline = json.timeline ?? [];
+      setTimeline((prev) => {
+        if (silent && prev.length === nextTimeline.length && prev[prev.length - 1]?.id === nextTimeline[nextTimeline.length - 1]?.id) {
+          return prev;
+        }
+        return nextTimeline;
+      });
+      if (!silent) {
+        setTimeout(() => timelineEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+      }
     } finally {
-      setLoadingTimeline(false);
+      if (!silent) setLoadingTimeline(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadInbox();
+    void loadInbox(false);
     void loadTemplates();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     if (selectedThreadId) {
-      void loadThreadDetail(selectedThreadId);
+      void loadThreadDetail(selectedThreadId, false);
     }
   }, [selectedThreadId, loadThreadDetail]);
+
+  // Delta-only silent refresh on WhatsApp/ledger/reminder updates (preserves composer & scroll)
+  useEffect(() => {
+    return subscribe(['inbox', 'ledger', 'reminders'], () => {
+      void loadInbox(true);
+      if (selectedThreadId) {
+        void loadThreadDetail(selectedThreadId, true);
+      }
+    });
+  }, [subscribe, loadInbox, loadThreadDetail, selectedThreadId]);
 
   const allTemplates = useMemo(
     () => [...DEFAULT_TEMPLATES, ...customTemplates],

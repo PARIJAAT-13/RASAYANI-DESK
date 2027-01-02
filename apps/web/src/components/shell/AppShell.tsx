@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { DrawerModal } from '../ui/Primitives';
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useUiMode } from '../ui/UiModeProvider';
 
 export type RailSection =
@@ -41,6 +42,7 @@ export interface NotificationAlert {
 interface AppShellProps {
   activeSection: RailSection;
   onSelectSection: (section: RailSection) => void;
+  onOpenConnections?: () => void;
   orgName: string;
   todayLabel: string;
   connectionStatus: 'connected' | 'setup_needed';
@@ -86,6 +88,7 @@ const SLASH_CHEATSHEET = [
 export default function AppShell({
   activeSection,
   onSelectSection,
+  onOpenConnections,
   orgName,
   todayLabel,
   connectionStatus,
@@ -96,6 +99,7 @@ export default function AppShell({
   children,
 }: AppShellProps) {
   const { isAdmin, toggleMode } = useUiMode();
+  const { status: liveStatus } = useLiveSync();
   const [notifOpen, setNotifOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
@@ -254,11 +258,12 @@ export default function AppShell({
 
           <button
             type="button"
-            onClick={() => handleNav('settings')}
+            onClick={() => (onOpenConnections ? onOpenConnections() : handleNav('settings'))}
+            title="Open WhatsApp QR Pairing & Connections"
             className={`hidden xl:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
               connectionStatus === 'connected'
-                ? 'border-[#BFE6D0] bg-[#E7F5EE] text-[#146C43]'
-                : 'border-[#F6D57A] bg-[#FEF3C7] text-[#92400E]'
+                ? 'border-[#BFE6D0] bg-[#E7F5EE] text-[#146C43] hover:bg-[#DCFCE7]'
+                : 'border-[#F6D57A] bg-[#FEF3C7] text-[#92400E] hover:bg-[#FDE68A]'
             }`}
           >
             <span
@@ -271,6 +276,42 @@ export default function AppShell({
                 ? 'All Systems Working'
                 : 'Needs Setup')}
           </button>
+
+          <span
+            title={
+              liveStatus === 'live'
+                ? 'Live sync active — updates appear automatically'
+                : liveStatus === 'offline'
+                  ? 'Reconnecting live sync...'
+                  : liveStatus === 'paused'
+                    ? 'Live sync paused while tab is hidden'
+                    : 'Starting live sync...'
+            }
+            className={`hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+              liveStatus === 'live'
+                ? 'border-[#BFE6D0] bg-[#EDF7F2] text-[#146C43]'
+                : liveStatus === 'offline'
+                  ? 'border-[#F6D57A] bg-[#FEF3C7] text-[#92400E]'
+                  : 'border-[#E6ECE9] bg-[#F2F6F4] text-[#5B6E68]'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                liveStatus === 'live'
+                  ? 'bg-[#0D8A5B] animate-pulse'
+                  : liveStatus === 'offline'
+                    ? 'bg-[#D97706]'
+                    : 'bg-[#849690]'
+              }`}
+            />
+            {liveStatus === 'live'
+              ? 'Live'
+              : liveStatus === 'offline'
+                ? 'Reconnecting...'
+                : liveStatus === 'paused'
+                  ? 'Paused'
+                  : 'Syncing...'}
+          </span>
         </div>
 
         {/* Center: Global Command Search */}

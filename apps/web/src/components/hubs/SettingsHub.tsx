@@ -15,6 +15,7 @@ import {
   Users,
 } from 'lucide-react';
 import ConnectionsPanel from '../ConnectionsPanel';
+import WhatsAppQrCard from './WhatsAppQrCard';
 import SystemHealthCard from '../ui/SystemHealthCard';
 import {
   EmptyState,
@@ -280,7 +281,10 @@ export default function SettingsHub({
         )}
 
         {subTab === 'connections' && (
-          <ConnectionsPanel onConnectedCountChange={onConnectedCountChange} />
+          <div className="space-y-5">
+            <WhatsAppQrCard />
+            <ConnectionsPanel onConnectedCountChange={onConnectedCountChange} />
+          </div>
         )}
 
         {subTab === 'team' && (

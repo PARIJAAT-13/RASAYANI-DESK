@@ -19,6 +19,34 @@ const CreateRecordSchema = z.object({
   actorName: z.string().trim().max(120).optional(),
 });
 
+export async function GET() {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ records: [] }, { status: 200 });
+  }
+  try {
+    const supabase = createServerSupabaseClient();
+    const orgId = getOrgId();
+    const { data, error } = await supabase
+      .from('ledger_records')
+      .select('*')
+      .eq('org_id', orgId)
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    return NextResponse.json(
+      { records: (data ?? []) as LedgerRecord[] },
+      { status: 200, headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Unable to load records.' },
+      { status: 500 }
+    );
+  }
+}
+
 export async function POST(request: Request) {
   if (!isSupabaseConfigured()) {
     return NextResponse.json(

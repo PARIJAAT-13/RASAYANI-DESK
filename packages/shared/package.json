@@ -98,6 +98,11 @@
       "types": "./dist/prodSecurity.d.ts",
       "import": "./dist/prodSecurity.js",
       "default": "./src/prodSecurity.ts"
+    },
+    "./liveSync": {
+      "types": "./dist/liveSync.d.ts",
+      "import": "./dist/liveSync.js",
+      "default": "./src/liveSync.ts"
     }
   },
   "dependencies": {

@@ -11,10 +11,12 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { StatusBadge } from '../ui/Primitives';
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useToast } from '../ui/ToastProvider';
 
 export default function PatientCallingPanel() {
   const { pushToast } = useToast();
+  const { subscribe } = useLiveSync();
   const [tasks, setTasks] = useState<PatientCallTask[]>([]);
   const [loading, setLoading] = useState(true);
   const [migrationPending, setMigrationPending] = useState(false);
@@ -28,8 +30,8 @@ export default function PatientCallingPanel() {
     }
   }, []);
 
-  const loadCalls = useCallback(async () => {
-    setLoading(true);
+  const loadCalls = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch('/api/clinic/calls', { cache: 'no-store' });
       const json = (await res.json()) as {
@@ -41,13 +43,19 @@ export default function PatientCallingPanel() {
         setMigrationPending(Boolean(json.migrationPending));
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadCalls();
+    void loadCalls(false);
   }, [loadCalls]);
+
+  useEffect(() => {
+    return subscribe(['calls'], () => {
+      void loadCalls(true);
+    });
+  }, [subscribe, loadCalls]);
 
   const logOutcome = async (id: string, outcome: CallTaskOutcome) => {
     const res = await fetch(`/api/clinic/calls/${id}/outcome`, {

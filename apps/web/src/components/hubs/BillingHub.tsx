@@ -39,6 +39,7 @@ import {
   type BadgeTone,
 } from '../ui/Primitives';
 
+import { useLiveSync } from '../ui/LiveSyncProvider';
 import { useUiMode } from '../ui/UiModeProvider';
 
 export type BillingSubTab = 'approvals' | 'cashflow' | 'bills' | 'review_queue' | 'digests';
@@ -99,6 +100,7 @@ export default function BillingHub({
   digestRuns,
 }: BillingHubProps) {
   const { isAdmin } = useUiMode();
+  const { subscribe } = useLiveSync();
   const [subTab, setSubTab] = useState<BillingSubTab>(initialSubTab);
   const [statusFilter, setStatusFilter] = useState<'all' | RecordStatus>(
     initialSubTab === 'approvals' ? 'draft_pending_approval' : 'all'
@@ -144,6 +146,12 @@ export default function BillingHub({
   useEffect(() => {
     if (subTab === 'bills') void loadBills();
   }, [subTab, loadBills]);
+
+  useEffect(() => {
+    return subscribe(['ledger', 'desk_logs'], () => {
+      if (subTab === 'bills') void loadBills();
+    });
+  }, [subscribe, subTab, loadBills]);
 
   const markBillPaid = async (id: string) => {
     const res = await fetch('/api/assistant/action', {
